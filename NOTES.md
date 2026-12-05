@@ -698,6 +698,14 @@ it.
 
 Roughly in order of value.
 
+The first three are worked out in detail in `roadmapping/`:
+[annotations-scope-and-way-forward.md](roadmapping/annotations-scope-and-way-forward.md)
+scopes the work and phases it, and
+[redlining-bonsai-drawings.md](roadmapping/redlining-bonsai-drawings.md) says the
+same thing for someone who would use it rather than build it. Two conclusions
+there refine what follows: anchors are stored in world metres rather than the
+drawing's own space, and the unit of review is a group of marks, not a stroke.
+
 ### Anchor redlines to the model
 
 GlobalIds ride on every imported placement, but a redline is still just pixels on
