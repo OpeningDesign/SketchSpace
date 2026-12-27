@@ -58,6 +58,8 @@ image takes real environment variables and ignores `.env`.
 | `npm run typecheck`    | Both tsconfigs. Run after every `sync:editor` — see below.        |
 | `npm run sync:editor`  | Re-vendor the editor from your excalidraw checkout.                |
 | `npm run smoke`        | End-to-end collaboration suite against a running server.           |
+| `npm run check:viewpoint` | Checks a sheet's coordinates against the model. Needs no server. |
+| `npm run check:pick`   | Checks the hit test on geometry real drawings do not cover.        |
 
 After changing **server** code you must `npm run build` before `npm start`.
 After changing **client** code, rebuild and hard-reload the browser
@@ -94,6 +96,74 @@ Get-NetTCPConnection -LocalPort 3000 -State Listen |
 
 Starting a second instance while one is already up prints that same command
 along with an `EADDRINUSE` message, rather than a stack trace.
+
+### Verifying sheet coordinates
+
+`scripts/check-viewpoint.mjs` answers a different question: does a point on a
+sheet land where the building actually is? It converts sheet millimetres to model
+coordinates using only what Bonsai wrote into the drawing SVG, then checks the
+result against the building's own dimensions — so it needs no server, no Blender
+and no IFC.
+
+Run it **from this repo**, not from the project — the sheet is an argument, not
+the working directory:
+
+```bash
+cd D:/Dropbox/GitHub/SketchSpace
+npm run build:server
+npm run check:viewpoint -- "<project>/layouts/A01 - this and that.svg" "DETAIL 1"
+```
+
+Pass any drawing on the sheet; with the name omitted it lists what is there.
+
+To check a point by hand, give it one in sheet millimetres:
+
+```bash
+npm run check:viewpoint -- "<project>/layouts/A01 - this and that.svg" "DETAIL 1" --at 118.36,532.42
+```
+
+```
+  on the sheet        118.36 , 532.42 mm
+  in drawing units    88.360 , 74.788
+  in the model        4.2672 , 1.3236 , 2.2000 m
+                      14.000 , 4.342 , 7.218 ft
+  on (within 1.5 mm of the drawn lines):
+      IfcWall            2iqPqAFCj3WAdGQN9pTZAg  0.00 mm away  (Wall)
+      IfcWall            1ElFYt1QLB39HkvFCT0Kvz  0.00 mm away  (Wall)
+      IfcWindow          1RTgNy47168xjZYH7esIn6  0.01 mm away  (Window)
+      IfcWindow          2CDKj$L_n3KOGydkEKFn88  0.01 mm away  (Window)
+```
+
+Point at something you recognise and check the answer is the part of the building
+you were pointing at. Those four are a real junction — the window head meeting
+the wall face — not a vague answer; the distances say so. A point in open paper
+reports nothing, with the nearest line and its distance, so you can tell a near
+miss from empty space.
+
+The tolerance is in **paper** millimetres, so a click means the same size of
+gesture on a 1:4 detail as on a 1:50 plan. Elements the point is *inside* (a
+closed, filled region) rank above merely nearby ones.
+
+The `ifc://` URL it prints names the project's **real** repository, read from
+git — remote, current branch and the model's path inside the repo:
+
+```
+ifc://git.openingdesign.com/OSArch/Community_Troubleshooting@heads/main
+  ?path=SketchSpace/SketchSpace%20Troubleshooting.ifc
+  &selector=2CDKj$L_n3KOGydkEKFn88%2B1ElFYt1QLB39HkvFCT0Kvz
+  &camera=4.237977,1.323589,2.158697,0,1,0,0,0,1&scale=0.680951
+```
+
+A project with more than one model needs `--ifc <path>` to say which. If the
+model has uncommitted changes the run says so, because the URL names a ref and
+the file on disk is then not what that ref resolves to. A project not in git gets
+a placeholder URL, labelled as one.
+
+If [ifcurl](https://github.com/brunopostle/ifcurl) is importable, the run also
+hands the `ifc://` URL it builds to ifcurl's own parser, which is the only
+reading of that scheme that counts. Otherwise those checks say `skip` — ifcurl is
+not a dependency. Set `SKETCHSPACE_IFCURL` to a checkout to use one that is not
+installed.
 
 ### Verifying collaboration
 

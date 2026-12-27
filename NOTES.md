@@ -709,9 +709,28 @@ drawing's own space, and the unit of review is a group of marks, not a stroke.
 ### Anchor redlines to the model
 
 GlobalIds ride on every imported placement, but a redline is still just pixels on
-a page. Binding an annotation to a GlobalId — and to a point in that drawing's
-own coordinate space — is what makes it survive regeneration, and it is the
-prerequisite for everything below it.
+a page. Binding an annotation to a GlobalId — and to a point in the model — is
+what makes it survive regeneration, and it is the prerequisite for everything
+below it.
+
+**Done — the coordinate bridge** (`viewpoint.ts`, `npm run check:viewpoint`). A
+point in sheet millimetres converts to a point in the model and back, for any
+drawing on any sheet, from the SVG alone; it also emits the `ifc://` URL for that
+view. Checked against the building's own dimensions rather than against itself,
+on five drawings at two scales — see *A drawing already knows where it is in the
+building* below. Nothing is stored or displayed yet: this is the arithmetic the
+rest stands on, deliberately proven before any schema or UI was designed.
+
+**Done — hit-testing** (`readDrawingGeometry`, `pickAt`, `npm run check:pick`).
+A point in a drawing returns the elements whose linework it is on, ordered by
+enclosure then distance, with a tolerance in paper millimetres. Checked by
+pointing at every vertex of every element in five drawings and requiring that
+element to answer.
+
+Still to come: the markup store itself, and drawing an anchored mark back onto a
+sheet whose drawing has moved — `modelPointToSheet` is already the function that
+does it. Neither needs more arithmetic; they need the schema decisions in
+`roadmapping/`.
 
 ### BCF
 
@@ -1245,6 +1264,125 @@ literal `Ø` in the file.
 Rejected: turning on entity processing in the `XMLParser` options. It would fix
 this and change how every attribute and text node of every layout parses, which
 is far too broad a blast radius for a path-resolution bug.
+
+### A drawing already knows where it is in the building
+
+Every view group Bonsai writes carries its own projection, so turning a point on
+a sheet into a point in the model needs no IFC, no Blender and no running
+anything - which matters, because that is how most reviewers will have it.
+
+```
+<g ifc:name="Elevation DETAIL 1" class="section ... scale-4"
+   ifc:plane="[[1,0,0,0],[0,0,-1,1.323589],[0,1,0,0],[0,0,0,1]]"
+   ifc:matrix3="[[250,0,-978.444778],[0,250,624.793036],[0,0,1]]">
+```
+
+`matrix3` is the 2D affine from model metres to the drawing's user units - the
+250 is millimetres per metre at 1:4, which `scale-4` and `data-scale` on the same
+file also say - and `plane` lifts the flat result back into the model. Paper to
+building is the inverse of the first, then the second, **with a sign flip
+between them** because SVG's y axis points down. The flip is not a guess:
+`ifcopenshell/draw.py` does `xyzw[1] *= -1.0` reading its own output back, and
+`viewpoint.ts` is a transcription of that. Get it wrong and every x check still
+passes while the wall hangs ten feet below the floor - which is exactly how it
+was missed the first time. `drawingPointToModel` takes a `depth` argument for the
+same reason `draw.py` has one: projecting a point at 0 and again at -100 is how
+you cast a ray to find out which element was clicked.
+
+Two things that cost real time:
+
+**The root `viewBox` is a crop, not the extent of the content.** Product
+coordinates are in `matrix3` space and routinely run far outside it - on
+`DETAIL 1` the linework spans y -417..1852 while the viewBox is 0..170, because
+the file holds the whole view and the frame shows 0.65 m of it. So geometry
+off-frame is normal and only *marks* get a bounds test. A point exactly on the
+border divides out to 1 plus a float error's worth, which is why that test needs
+an epsilon: without one a mark snapped to the edge of a drawing reads as
+belonging to the sheet.
+
+**The model is in feet and none of this cares.** `calculate_unit_scale` returns
+0.3048 for the troubleshooting project, but `plane` and `matrix3` are written in
+metres, so the chain yields metres whatever the project unit is. The unit only
+matters when comparing against a placement read from the IFC - which is how the
+numbers below were established in the first place.
+
+`npm run check:viewpoint <layout.svg> [drawing]` asserts the result against the
+building rather than against itself. In the troubleshooting model every element
+on `DETAIL 1` has its placement origin at 14 ft, and all five come back at
+4.2672 m from a drawing that records none of that; the window starts at its own
+1.000 m sill, and the walls are 3.048 m tall the right way up. It passes on five
+drawings across two sheets - two details at 3"=1'-0" and three views at
+1/4"=1'-0" - and on a tutorial project's plan and section, which is a different
+model at a third scale with 63 and 69 elements. A plan is the better check than
+an elevation: all 34 elements land on
+z = 1.600, the cut height, with depth off the plane of exactly zero, and the
+walls reach the same 14 ft face the elevation found. Different view, same
+building.
+
+**Hit-testing is 2D here, and exact.** Every Bonsai drawing checked uses only
+`M`, `L` and `Z` - 1,900 paths across a detail, a plan and a section, no curves
+at all - so point-to-segment distance is the true distance to the drawn line, not
+an approximation of one. `pickAt` orders by what a person pointing at something
+means: anything the point is inside first, then nearest. `draw.py` does the same
+job in 3D by projecting the point at two depths and asking the spatial tree what
+lies between (`tree.select_ray`), which is better about what is in front of what
+and needs the IFC open; the drawing already records which element drew each line,
+so the 2D answer is in the file.
+
+A bounding box is not a shape, and the first version of the probe used one: it
+claimed four elements for a point that turned out to be 5 mm of paper from the
+nearest line, in open space. The section plane's box is worse - it covers the
+whole drawing, so it claimed every point - and the fix was not to special-case it
+but to measure properly, after which it drops out on its own. Where four elements
+*do* answer, as at the window head meeting the wall face, they are all within
+0.01 mm and the distances say so.
+
+The tolerance is in paper millimetres rather than model units, so a click means
+the same size of gesture on a 1:4 detail as on a 1:50 plan. One mm of paper is
+4 mm of building on one and 50 mm on the other, and the person is pointing at
+paper.
+
+Nothing in any real drawing exercises the closed-subpath branch: the handful of
+`Z`s all sit outside the product groups. `npm run check:pick` covers it on a
+square - a poor substitute for a building, and the only way to find out whether a
+ring's closing segment is counted and whether a point in a filled region reports
+as inside rather than as 5 mm from an edge.
+
+The camera falls out of the same matrices. `plane`'s columns are its axes, the
+view direction is -z, and BCF's `ViewToWorldScale` is the viewBox height over the
+scale factor: 170.24 units at 250 per metre shows 0.681 m. "Up is +Z" is true of
+an elevation and false of a plan, where up is north on the paper, so the check is
+that the axes are unit length and square to each other.
+
+### ifcurl reads `+` as a space, and `+` is its union separator
+
+`ifcurl` parses its query with `parse_qs`, which form-decodes, so a selector
+joined with a literal `+` arrives as one nonsense term and matches nothing. It
+has to be `%2B`; their own tests spell it out as `selector=IfcWall%2BIfcSlab`.
+`$` has to survive unescaped for the opposite reason - IFC GlobalIds contain it,
+`2CDKj$L_n3KOGydkEKFn88` is a window in the test model - and `ifcurl` passes
+`safe="$"` for exactly that. `camera` wants nine numbers and is rejected outright
+without a `scale` or `fov` beside it; a drawing is always orthographic, so it is
+always `scale`.
+
+So `ifcUrlForView` mirrors Python's `quote` rather than using
+`URLSearchParams`, whose defaults are wrong in both directions. The first draft
+had a `%2B` → `+` rewrite in it, on the reasoning that the scheme uses `+`
+literally - true of the specification's prose, false of its parser. Reading
+`url.py` cost five minutes and the check script now hands the URL to the real
+`IfcUrl.parse` rather than a regex of our own: point `SKETCHSPACE_IFCURL` at a
+checkout to turn those on, and they skip rather than fail without it, since
+ifcurl is not a dependency.
+
+The URL the script prints names the project's real repository, read from git -
+`git.openingdesign.com/OSArch/Community_Troubleshooting@heads/main` with the
+model's repo-relative path - because a URL saying `example.org/acme/project` can
+be checked for shape and nothing else. Both of Ryan's project trees turned out to
+be git repos with the IFC tracked, which is the precondition the whole plan
+assumes and was worth confirming rather than taking on trust. It also warns when
+the model has uncommitted changes: the URL names a ref, so a dirty working copy
+means the thing being looked at is not the thing the URL resolves to. That
+distinction is the one the markup store will live or die on.
 
 ### Git as the issuance log
 
