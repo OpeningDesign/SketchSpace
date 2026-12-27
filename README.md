@@ -602,6 +602,57 @@ is on the sheet but not where you clicked — Bonsai added it and could not then
 find the group to move. It is said rather than swallowed because a placement that
 lands at the next free spot looks close enough to a placement that worked.
 
+### What is at this point — Alt+click
+
+**Alt+click anywhere on a sheet** and a panel says where that point is in the
+building and which elements it is on:
+
+```
+At this point                                 ×
+  118.4 , 532.4 mm on the sheet
+  DETAIL 1 · 3"=1'-0"
+  in the model
+  4.2672 , 1.3236 , 2.2000 m
+  14.000 , 4.342 , 7.218 ft
+
+  IfcWall    Wall      0.00 mm
+  1ElFYt1QLB39HkvFCT0Kvz
+  IfcWindow  Window    0.01 mm
+  2CDKj$L_n3KOGydkEKFn88
+
+  ifc://git.openingdesign.com/OSArch/…        [copy]
+```
+
+Read-only, and from the drawing SVG alone — so it answers with **Blender closed
+and the model unloaded**, which is how most people will read a board. Escape or
+× closes it.
+
+Distances are in paper millimetres, so pointing means the same size of gesture on
+a 1:4 detail as on a 1:50 plan. An element the point is *inside* ranks above ones
+merely near it. A point in open paper says what was nearest and how far, so a
+near miss reads differently from empty space. A point not over any drawing says
+so: a mark there belongs to the sheet, not to the model.
+
+The `ifc://` URL names the model **at a commit**, read from the project's git
+repository. Two things it will tell you rather than hide:
+
+- if the `.ifc` has **uncommitted changes**, since the URL names a ref and the
+  file on disk is then not what that ref resolves to;
+- if the project tracks **more than one model**, in which case it asks which one
+  this sheet came from rather than guessing. SketchSpace first tries to settle it
+  by asking which file contains the element — an IFC is text and a GlobalId
+  appears in it literally — and only asks when that is inconclusive, which it is
+  when one model is an older snapshot of the other: same sheets, same GlobalIds,
+  nothing inside saying which is current. The choice is offered with each
+  model's modified date, newest first, and remembered per sheet.
+
+Alt is **not** free on the canvas — Alt+drag is the editor's duplicate gesture —
+so the two are separated by what they are aimed at rather than by which key is
+held. Alt on a drawing Bonsai placed asks what is there; Alt anywhere else, over
+a redline or blank canvas, is left alone, so Alt+drag still duplicates your own
+marks. A sheet drawing is not something to duplicate by hand anyway: Bonsai
+places it.
+
 ### Deleting a drawing from a sheet
 
 Select a drawing and delete it, and it is taken off the sheet in Bonsai too -

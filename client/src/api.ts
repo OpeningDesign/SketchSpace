@@ -27,6 +27,35 @@ export type BonsaiDrawing = {
   generated: boolean;
 };
 
+/** One element under a point, and how far from it, in paper millimetres. */
+export type PointHit = {
+  guid: string;
+  ifcClass: string | null;
+  name: string | null;
+  distance: number;
+  inside: boolean;
+};
+
+/** What the server found at a point on a sheet. Mirrors `PointAnswer`. */
+export type PointAnswer = {
+  sheet: { x: number; y: number };
+  drawing: { name: string; view: string | null; scale: string | null } | null;
+  /** Metres, in the IFC's world coordinates. */
+  model: { x: number; y: number; z: number } | null;
+  hits: PointHit[];
+  nearest: PointHit | null;
+  url: string | null;
+  repo: {
+    repo: string | null;
+    ref: string;
+    head: string | null;
+    model: string | null;
+    dirty: boolean;
+    candidates: { path: string; modified: number }[];
+  } | null;
+  reason: string | null;
+};
+
 export type ViewFields = {
   sheet: string;
   view: string;
@@ -121,6 +150,14 @@ export const api = {
    * schedule and a reference are documents, so the file they are placed from is
    * all they have.
    */
+  /** What is at this point on the sheet, in sheet millimetres. Read-only. */
+  inspectBonsaiPoint: (layout: string, x: number, y: number, model?: string | null) =>
+    fetch("/api/bonsai/at", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ layout, x, y, model: model ?? undefined }),
+    }).then((r) => json<PointAnswer>(r)),
+
   placeBonsaiDrawing: (layout: string, drawing: BonsaiDrawing, x: number, y: number) =>
     fetch("/api/bonsai/place", {
       method: "POST",

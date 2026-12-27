@@ -13,8 +13,9 @@ import {
 } from "react";
 
 import { AddDrawing } from "./AddDrawing";
-import { api, type BonsaiDrawing } from "./api";
+import { api, type BonsaiDrawing, type PointAnswer } from "./api";
 import { BonsaiPanel } from "./BonsaiPanel";
+import { PointPanel } from "./PointPanel";
 import { getSocket } from "./socket";
 import { TabStrip } from "./TabStrip";
 import { useCollab } from "./useCollab";
@@ -239,6 +240,128 @@ export const Board = ({ boardId, initialPageId, onExit }: Props) => {
   /** CSS reference pixels per millimetre, as the layout importer uses. */
   const MM_TO_PX = 96 / 25.4;
 
+  // What is at this point: Alt+click asks, the panel answers.
+  const [probe, setProbe] = useState<PointAnswer | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeBusy, setProbeBusy] = useState(false);
+  /** Set when a pointerdown was taken as a probe, so its click is swallowed. */
+  const probeTook = useRef(false);
+  /**
+   * Which model this sheet's project means, when it tracks more than one.
+   *
+   * Kept per layout and across reloads, because it is a fact about the project
+   * rather than about this click, and being asked once a session is one time too
+   * many. The server ignores a value that is not one of that project's own
+   * tracked models, so nothing here can name a file of its own.
+   */
+  const [probeModel, setProbeModel] = useState<string | null>(null);
+  const modelKey = layoutPath ? `sketchspace.model:${layoutPath}` : null;
+
+  useEffect(() => {
+    setProbeModel(modelKey ? window.localStorage.getItem(modelKey) : null);
+  }, [modelKey]);
+
+  /** One question to the server, used by the click and by changing the model. */
+  const ask = useCallback(
+    async (x: number, y: number, model: string | null) => {
+      if (!layoutPath) {
+        return;
+      }
+      setProbeBusy(true);
+      setProbeError(null);
+      try {
+        setProbe(await api.inspectBonsaiPoint(layoutPath, x, y, model));
+      } catch (error) {
+        setProbe(null);
+        setProbeError((error as Error).message);
+      } finally {
+        setProbeBusy(false);
+      }
+    },
+    [layoutPath],
+  );
+
+  /**
+   * Alt+click a drawing to ask what is under the point.
+   *
+   * Alt is *not* free, which cost a duplicated drawing to find out: Alt+drag is
+   * the editor's duplicate gesture, and listening on `click` is too late -
+   * by then the copy exists. Changing the key would only move the problem,
+   * since Shift multi-selects and Ctrl is spoken for.
+   *
+   * So the two gestures are separated by what they are aimed at rather than by
+   * which key is held. Alt on a **Bonsai placement** asks what is there; Alt
+   * anywhere else - over a redline, over blank canvas - is left alone, so
+   * Alt+drag still duplicates your own marks. A sheet drawing is not something
+   * you would duplicate by hand anyway: it is placed by Bonsai.
+   *
+   * Taken on `pointerdown` in the capture phase, which is the only point early
+   * enough: the editor starts its duplicate from there, and an ancestor's
+   * capture listener runs before any listener on the canvas beneath it.
+   */
+  const inspect = useCallback(
+    async (event: PointerEvent) => {
+      const api_ = collab.excalidrawAPI;
+      if (!event.altKey || event.ctrlKey || event.metaKey || !layoutPath || !api_) {
+        return;
+      }
+
+      const scene = viewportCoordsToSceneCoords(
+        { clientX: event.clientX, clientY: event.clientY },
+        api_.getAppState(),
+      );
+
+      // Only over something Bonsai placed. Hit-testing by bounding box is
+      // enough here - a placement is an image, so its box is its shape.
+      const onPlacement = api_
+        .getSceneElements()
+        .some(
+          (el: any) =>
+            !el.isDeleted &&
+            el.customData?.bonsai?.groupKey &&
+            scene.x >= el.x &&
+            scene.x <= el.x + el.width &&
+            scene.y >= el.y &&
+            scene.y <= el.y + el.height,
+        );
+      if (!onPlacement) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      probeTook.current = true;
+      await ask(scene.x / MM_TO_PX, scene.y / MM_TO_PX, probeModel);
+    },
+    [collab.excalidrawAPI, layoutPath, MM_TO_PX, ask, probeModel],
+  );
+
+  /** Swallow the click that follows a probe, so it changes no selection. */
+  const swallow = useCallback(
+    (event: MouseEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && probeTook.current) {
+        probeTook.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const node = canvas.current;
+    // Not while a drawing is waiting to be placed: there, a click means place.
+    if (!node || !layoutPath || placing) {
+      return;
+    }
+    node.addEventListener("pointerdown", inspect, true);
+    node.addEventListener("click", swallow, true);
+    return () => {
+      node.removeEventListener("pointerdown", inspect, true);
+      node.removeEventListener("click", swallow, true);
+    };
+  }, [inspect, swallow, layoutPath, placing]);
+
   const place = useCallback(
     async (event: MouseEvent) => {
       const api_ = collab.excalidrawAPI;
@@ -417,6 +540,27 @@ export const Board = ({ boardId, initialPageId, onExit }: Props) => {
           drawing is without taking up chrome.
         */}
         <BonsaiPanel excalidrawAPI={collab.excalidrawAPI as never} />
+
+        <PointPanel
+          answer={probe}
+          error={probeError}
+          busy={probeBusy}
+          model={probeModel}
+          onModel={(chosen) => {
+            setProbeModel(chosen);
+            if (modelKey) {
+              window.localStorage.setItem(modelKey, chosen);
+            }
+            // Answer the same point again rather than making them click twice.
+            if (probe) {
+              void ask(probe.sheet.x, probe.sheet.y, chosen);
+            }
+          }}
+          onClose={() => {
+            setProbe(null);
+            setProbeError(null);
+          }}
+        />
 
         {hasBonsaiPlacements && (
           <span

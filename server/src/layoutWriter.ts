@@ -391,6 +391,34 @@ export const scheduleLayoutAutosave = (
   );
 };
 
+/**
+ * Flush one board's pending autosave, if it has one.
+ *
+ * For a reader that has to see where a drawing is *now*: a move is written back
+ * after a two second debounce, and anything reading the layout file inside that
+ * window gets the position the drawing used to be at. Asking what is under a
+ * point just after dragging the drawing would otherwise answer about the old
+ * place, confidently and wrongly.
+ *
+ * Returns whether anything was pending, so a caller can say it did this rather
+ * than appear to have read a file that happened to be up to date. The write was
+ * going to happen within two seconds anyway; this only brings it forward.
+ */
+export const flushLayoutAutosave = (boardId: string): boolean => {
+  const timer = pending.get(boardId);
+  if (!timer) {
+    return false;
+  }
+  clearTimeout(timer);
+  pending.delete(boardId);
+  try {
+    pushBoardToLayouts(boardId, true);
+  } catch (error) {
+    console.warn(`[sketchspace] flushing layout for ${boardId}: ${error}`);
+  }
+  return true;
+};
+
 /** Flush any pending autosave immediately - used on shutdown. */
 export const flushLayoutAutosaves = (): void => {
   for (const [boardId, timer] of pending) {

@@ -35,7 +35,11 @@ import {
   recordFile,
   renameBoard,
 } from "./db.js";
-import { flushLayoutAutosaves, pushBoardToLayouts } from "./layoutWriter.js";
+import {
+  flushLayoutAutosave,
+  flushLayoutAutosaves,
+  pushBoardToLayouts,
+} from "./layoutWriter.js";
 import { startBonsaiBridge } from "./bonsaiBridge.js";
 import {
   drawingsFor,
@@ -47,6 +51,7 @@ import {
 import { enableIfcExtraction } from "./ifcValues.js";
 import { findBoardForLayoutsDir } from "./layoutImport.js";
 import { startLayoutWatcher } from "./layoutWatcher.js";
+import { inspectPoint } from "./pointInspect.js";
 import { flushAll } from "./store.js";
 
 startTimestampingLogs();
@@ -344,6 +349,36 @@ app.post(
       throw new Error("a drawing and a point are needed");
     }
     return placeDrawing(layout, target, { x, y });
+  }),
+);
+
+// What is at this point on the sheet? Read-only, and from the SVG alone, so it
+// answers with Blender closed and the model unloaded - which is how most
+// reviewers will have it.
+app.post(
+  "/api/bonsai/at",
+  requireAuth,
+  withLayout(async (layout, req) => {
+    const { x, y, model } = req.body as { x?: unknown; y?: unknown; model?: unknown };
+    if (typeof x !== "number" || typeof y !== "number") {
+      throw new Error("a point is needed");
+    }
+    // A move is written back to the layout on a two second debounce, and this
+    // reads the layout. Without flushing first, a click just after dragging a
+    // drawing is answered about where the drawing used to be.
+    const board = findBoardForLayoutsDir(path.dirname(layout));
+    if (board) {
+      flushLayoutAutosave(board.boardId);
+    }
+    // `model` only ever selects one of this project's own tracked models; a
+    // value matching none of them is ignored rather than opened.
+    return inspectPoint(
+      layout,
+      x,
+      y,
+      typeof model === "string" ? model : null,
+      board?.boardId ?? null,
+    );
   }),
 );
 

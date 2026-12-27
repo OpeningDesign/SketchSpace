@@ -620,3 +620,155 @@ button:disabled {
   transform: translate(14px, 16px);
   opacity: 0.95;
 }
+
+/*
+  What is at this point: the answer to an Alt+click on a sheet.
+
+  Bottom right, because `.viewedit` has the top right and the editor's own
+  islands have the top and the left. Above the help button rather than over it.
+*/
+.pointinfo {
+  position: absolute;
+  right: 1rem;
+  bottom: 4.5rem;
+  z-index: 6;
+  width: 21rem;
+  max-height: calc(100% - 10rem);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 12%);
+  font-size: 13px;
+}
+
+.pointinfo header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pointinfo header button {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.pointinfo__note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pointinfo__dim {
+  color: var(--muted);
+}
+
+.pointinfo__bad {
+  color: #b3261e;
+}
+
+/* Coordinates read as a pair of readings, not a table. */
+.pointinfo__coords {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pointinfo__coords dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pointinfo__coords dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pointinfo__hits {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pointinfo__hits li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 2px 8px;
+  align-items: baseline;
+}
+
+.pointinfo__class {
+  font-weight: 600;
+}
+
+.pointinfo__name {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The GlobalId spans the row under its own class and name. */
+.pointinfo__hits li code {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.pointinfo__url {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.pointinfo__url code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  max-height: 5.5rem;
+  overflow-y: auto;
+}
+
+.pointinfo__url button {
+  flex: none;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.pointinfo__model {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pointinfo__model > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pointinfo__model select {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.pointinfo__model small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}

@@ -727,6 +727,28 @@ enclosure then distance, with a tolerance in paper millimetres. Checked by
 pointing at every vertex of every element in five drawings and requiring that
 element to answer.
 
+**Done — asking from the canvas** (`pointInspect.ts`, `PointPanel.tsx`,
+`POST /api/bonsai/at`). Alt+click a sheet and a panel says where the point is in
+the building, which elements it is on, and the `ifc://` URL for it. Read-only,
+and from the SVG alone, so it answers with Blender closed. It earns its place
+without any of the annotation work landing — "which wall is this?" is a question
+reviewers ask — and it is the first thing that proves the whole chain through the
+real app rather than through a script.
+
+The click-to-millimetres leg needed nothing new: `Board.tsx` already converts a
+canvas click with `scene.x / MM_TO_PX` and no origin offset, because *Add to
+Sheet* places drawings where you click. A proven conversion, reused.
+
+**A read of the layout file is a read of a two-second-old layout.** Moving a
+drawing is written back on an `AUTOSAVE_MS = 2000` debounce, and the probe reads
+the layout - so a click in that window is answered about where the drawing used
+to be, confidently and in full detail. Nothing about the answer looks wrong,
+which is what makes it bad. The route now flushes that board's pending autosave
+first (`flushLayoutAutosave`), which only brings forward a write that was
+happening anyway. The alternative - reading the live position out of the board's
+scene instead of the file - is more correct still and more coupling; worth doing
+if anything else ever needs the current position without the file.
+
 Still to come: the markup store itself, and drawing an anchored mark back onto a
 sheet whose drawing has moved — `modelPointToSheet` is already the function that
 does it. Neither needs more arithmetic; they need the schema decisions in
@@ -1353,6 +1375,43 @@ view direction is -z, and BCF's `ViewToWorldScale` is the viewBox height over th
 scale factor: 170.24 units at 250 per metre shows 0.681 m. "Up is +Z" is true of
 an elevation and false of a plan, where up is north on the paper, so the check is
 that the axes are unit length and square to each other.
+
+### Two models in a project, and which one a redline means
+
+The troubleshooting project tracks `SketchSpace Troubleshooting.ifc` and
+`testy.ifc` side by side, so "the model beside the layouts" is not a single
+thing. Picking by filename would work on this project and be wrong on the next
+one, and which model a redline anchors to is not a thing to guess at - it decides
+what the anchor means.
+
+There is a way to settle it that is not a guess: the drawing names the elements
+it shows, an IFC is text, and a GlobalId occurs in it literally. So ask which
+file contains the element. A substring search, no parser, cached by mtime.
+
+It does not settle *this* project, and the reason is worth knowing: `testy.ifc`
+is an **older snapshot of the same project** - 2 October from Bonsai 0.8.6-alpha,
+beside the live 7 October file from 0.9, committed as "snapshot". Same sheets,
+same GlobalIds, same document names. Nothing inside either file says which one is
+current, so no amount of reading them will tell you.
+
+So the person is asked, once per sheet: `--ifc` on the command line, a `<select>`
+in the panel, remembered in `localStorage`. The question is shown with each
+model's **modified date**, newest first, because that is the only thing that
+actually distinguishes a live model from a snapshot kept next to it - and a
+picker that gives no grounds for the choice is just a more confusing error
+message. Asking "which is this?" without saying why it cannot be worked out is
+what made it baffling the first time it appeared.
+
+Still better, when it exists: Bonsai knows which file it has open, and the bridge
+could be asked. That settles it exactly rather than by date, but only while
+Blender is connected - and the whole point of reading the SVG is that it is
+usually not.
+
+The model named from the browser is matched against the project's own tracked
+models and **ignored if it matches none**, so a value arriving over HTTP can
+only ever select one of that project's models and never name a file of its own.
+That matters more than it looks: the value is a path, it reaches `readFileSync`,
+and the answer leaks one bit about any file it could name.
 
 ### ifcurl reads `+` as a space, and `+` is its union separator
 
