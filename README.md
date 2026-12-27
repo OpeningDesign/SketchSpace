@@ -633,6 +633,15 @@ merely near it. A point in open paper says what was nearest and how far, so a
 near miss reads differently from empty space. A point not over any drawing says
 so: a mark there belongs to the sheet, not to the model.
 
+One case it refuses outright: **a drawing that has been resized on the canvas**.
+A drawing is a rendering at a stated scale, so its size is Bonsai's to set and
+resizing it makes the scale a lie. The resize is undone as soon as the pointer
+comes up — drag a drawing's handle and it springs back, while *moving* it is a
+real edit and is written to the sheet. The probe keeps the check anyway, for a
+collaborator mid-drag or a client that did not snap back: rather than answer
+confidently from a rectangle the drawing no longer occupies, it says the
+drawing has been resized, by how much, and to undo it.
+
 The `ifc://` URL names the model **at a commit**, read from the project's git
 repository. Two things it will tell you rather than hide:
 

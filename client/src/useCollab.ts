@@ -16,6 +16,19 @@ import type {
 
 type AnyElement = OrderedExcalidrawElement & { fileId?: string };
 
+/** The rectangle a Bonsai-owned image is supposed to occupy, in scene pixels. */
+type Rect = { x: number; y: number; width: number; height: number };
+
+/** True for the images a layout owns: drawings, view-titles, the titleblock. */
+const isBonsai = (el: AnyElement): boolean =>
+  Boolean((el.customData as { bonsai?: unknown } | undefined)?.bonsai);
+
+/**
+ * Under a tenth of a pixel is the server's own rounding - it writes placement
+ * rectangles to two decimals - rather than anybody's drag.
+ */
+const SIZE_EPSILON = 0.05;
+
 const collectFileIds = (elements: readonly AnyElement[]): string[] => {
   const ids = new Set<string>();
   for (const el of elements) {
@@ -48,10 +61,116 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
   const collaborators = useRef(new Map<SocketId, Collaborator>());
   const lastPointerSent = useRef(0);
 
+  /**
+   * The rectangle each Bonsai-owned image is supposed to occupy.
+   *
+   * Seeded from whatever the server sends, which is the only authority on it:
+   * a drawing's size comes from Bonsai's placement, and a re-render at a new
+   * scale legitimately changes it. See `snapBack` for what it is used for.
+   */
+  const bonsaiRects = useRef(new Map<string, Rect>());
+  /** Whether a gesture is in progress, so a resize is corrected once, at the end. */
+  const dragging = useRef(false);
+
   const setActive = (pageId: string | null) => {
     activePageIdRef.current = pageId;
     setActivePageId(pageId);
   };
+
+  /** Take the server's word for where each Bonsai image belongs. */
+  const rememberRects = useCallback((elements: readonly AnyElement[]) => {
+    for (const el of elements) {
+      if (isBonsai(el)) {
+        bonsaiRects.current.set(el.id, {
+          x: el.x,
+          y: el.y,
+          width: el.width,
+          height: el.height,
+        });
+      }
+    }
+  }, []);
+
+  /**
+   * Undo any resize of a Bonsai-owned image.
+   *
+   * A drawing is a rendering at a stated scale, so its size is Bonsai's to set
+   * and resizing it makes the scale a lie. Nothing downstream honours the
+   * resize either - `layoutWriter` writes a placement's position and never its
+   * size, and `layoutSync` restores it at the next sync - but in between, the
+   * Alt+click probe reads the projection from the layout file and so maps
+   * clicks through the rectangle the drawing used to occupy. Rather than let
+   * that window exist, the resize is reverted here as soon as the gesture ends.
+   *
+   * Moving is left alone: that is a real edit, written back to the sheet. A
+   * resize from a corner handle moves the element as well, which is why the
+   * whole rectangle is restored and not just its size - a plain move never
+   * reaches that branch, because the size is what the branch tests.
+   */
+  const snapBack = useCallback(() => {
+    if (!excalidrawAPI) {
+      return;
+    }
+    const all = excalidrawAPI.getSceneElementsIncludingDeleted() as readonly AnyElement[];
+    let fixed = false;
+    const next = all.map((el) => {
+      const want = isBonsai(el) ? bonsaiRects.current.get(el.id) : undefined;
+      if (!want) {
+        return el;
+      }
+      if (
+        Math.abs(el.width - want.width) < SIZE_EPSILON &&
+        Math.abs(el.height - want.height) < SIZE_EPSILON
+      ) {
+        // The right size, so any move since is legitimate: take the new
+        // position as the one to restore to if it is ever resized.
+        want.x = el.x;
+        want.y = el.y;
+        return el;
+      }
+      fixed = true;
+      return {
+        ...el,
+        ...want,
+        version: el.version + 1,
+        versionNonce: Math.floor(Math.random() * 2 ** 31),
+        updated: Date.now(),
+      };
+    });
+
+    if (fixed) {
+      excalidrawAPI.updateScene({
+        elements: next as unknown as OrderedExcalidrawElement[],
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    }
+  }, [excalidrawAPI]);
+
+  /**
+   * A resize is corrected when the pointer comes up, not during the drag:
+   * Excalidraw recomputes the size from the pointer on every move, so undoing
+   * it mid-gesture is a fight it would win on the next event anyway.
+   */
+  useEffect(() => {
+    const down = () => {
+      dragging.current = true;
+    };
+    // On the next frame, not in the handler: Excalidraw finalises its own
+    // resize on pointerup as well, and which of the two listeners runs first is
+    // not ours to decide. A frame later the scene has settled either way.
+    const up = () => {
+      dragging.current = false;
+      requestAnimationFrame(snapBack);
+    };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+    };
+  }, [snapBack]);
 
   /** Pull down any images referenced by these elements that we don't have. */
   const ensureFiles = useCallback(
@@ -94,6 +213,11 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
           syncedVersions.current.set(el.id, el.version);
         }
 
+        // A different page holds different elements, so the old sizes are of
+        // no use and would only keep growing the map.
+        bonsaiRects.current.clear();
+        rememberRects(elements);
+
         excalidrawAPI.updateScene({
           elements,
           captureUpdate: CaptureUpdateAction.NEVER,
@@ -104,7 +228,7 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
         setError((err as Error).message);
       }
     },
-    [excalidrawAPI, ensureFiles],
+    [excalidrawAPI, ensureFiles, rememberRects],
   );
 
   /* ------------------------------ join board ----------------------------- */
@@ -179,6 +303,10 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
         syncedVersions.current.set(el.id, el.version);
       }
 
+      // A sync can legitimately change a drawing's size - a re-render at
+      // another scale - so the server's rectangle replaces the remembered one.
+      rememberRects(payload.elements);
+
       excalidrawAPI.updateScene({
         elements: reconciled,
         captureUpdate: CaptureUpdateAction.NEVER,
@@ -248,7 +376,7 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
       socket.off("presence", onPresence);
       socket.off("pointer", onPointer);
     };
-  }, [boardId, excalidrawAPI, ensureFiles, openPage]);
+  }, [boardId, excalidrawAPI, ensureFiles, openPage, rememberRects]);
 
   /**
    * Drop cursors for anyone who is no longer on our page. Without this, a
@@ -300,6 +428,12 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
         getSocket().emit("scene:push", { pageId, elements: changed });
       }
 
+      // A resize that was not dragged - typed into the stats panel, or pasted -
+      // comes through here with no gesture to wait for.
+      if (!dragging.current && changed.some(isBonsai)) {
+        snapBack();
+      }
+
       for (const [fileId, file] of Object.entries(files)) {
         if (uploadedFiles.current.has(fileId)) {
           continue;
@@ -317,7 +451,7 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
           });
       }
     },
-    [boardId, excalidrawAPI],
+    [boardId, excalidrawAPI, snapBack],
   );
 
   const onPointerUpdate = useCallback(

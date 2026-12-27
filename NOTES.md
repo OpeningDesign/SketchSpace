@@ -749,6 +749,13 @@ happening anyway. The alternative - reading the live position out of the board's
 scene instead of the file - is more correct still and more coupling; worth doing
 if anything else ever needs the current position without the file.
 
+**A resized drawing is the same hazard, and now cannot happen.** The editor let a
+drawing be stretched like any image; nothing downstream honoured it, but while it
+lasted the probe mapped clicks through the rectangle the drawing used to occupy.
+`useCollab` now restores the size when the pointer comes up, and the probe
+refuses rather than answers if it ever sees one anyway. See *A stretched drawing
+is a lie the probe has to refuse* below.
+
 Still to come: the markup store itself, and drawing an anchored mark back onto a
 sheet whose drawing has moved — `modelPointToSheet` is already the function that
 does it. Neither needs more arithmetic; they need the schema decisions in
@@ -1442,6 +1449,48 @@ assumes and was worth confirming rather than taking on trust. It also warns when
 the model has uncommitted changes: the URL names a ref, so a dirty working copy
 means the thing being looked at is not the thing the URL resolves to. That
 distinction is the one the markup store will live or die on.
+
+### A stretched drawing is a lie the probe has to refuse
+
+The editor lets a drawing be resized like any image, and nothing stops it:
+`layoutWriter` writes a placement's position but never its width or height, so
+the drag never reaches Bonsai, and `layoutSync` restores the size at the next
+sync by comparing the two. So the state is temporary and harmless - until
+something starts reading coordinates off the drawing.
+
+Which is exactly what `inspectPoint` does. It takes the placement rectangle from
+the *layout file*, not from the scene, so while a drawing is stretched the point
+is mapped through the rectangle the drawing used to occupy. Every coordinate
+comes back wrong and nothing about the answer looks wrong: no warning, no
+implausible number, just a confident wall three feet from the one that was
+clicked. "It gets fixed at the next sync" is no comfort to whoever read it in
+the meantime.
+
+So the probe measures the scene element against the placement first and refuses
+if they differ by more than a pixel - a quarter of a millimetre, which is
+rounding rather than a drag. Matching needs `groupKey` **and** `role`: a
+drawing's group holds its view-title too, and the title is legitimately a
+different size from the drawing.
+
+Prevention is a snap-back in the client rather than a patch in the editor fork,
+because Excalidraw has no "movable but not resizable" flag - `locked` also
+prevents moving and selecting, which is what the titleblock uses. `useCollab`
+keeps the rectangle the server last gave each Bonsai-owned image and restores it
+when the pointer comes up.
+
+Three things that approach has to get right. It restores the **whole rectangle**,
+not just the size: a resize from a corner handle moves the element too, and a
+plain move never reaches that branch because the size is what the branch tests.
+It refreshes the remembered position on every change where the size is right, so
+a move is not later undone along with a resize. And it runs a frame **after**
+pointerup, not in the handler, because Excalidraw finalises its own resize on
+pointerup as well and the order of two window listeners is not ours to decide.
+
+The server-side check stays regardless. A snap-back is one client's good
+behaviour, and the probe answers for whoever asks - a collaborator mid-drag, or
+a browser where the correction did not land, still deserves a refusal rather
+than a confident wrong wall. Rotation is still unguarded, and would break the
+mapping the same way.
 
 ### Git as the issuance log
 
