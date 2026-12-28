@@ -41,7 +41,7 @@ import {
   flushLayoutAutosaves,
   pushBoardToLayouts,
 } from "./layoutWriter.js";
-import { startBonsaiBridge } from "./bonsaiBridge.js";
+import { onBlenderAppeared, startBonsaiBridge } from "./bonsaiBridge.js";
 import {
   drawingsFor,
   fieldsFor,
@@ -53,6 +53,7 @@ import { enableIfcExtraction } from "./ifcValues.js";
 import { findBoardForLayoutsDir } from "./layoutImport.js";
 import { startLayoutWatcher } from "./layoutWatcher.js";
 import { inspectPoint } from "./pointInspect.js";
+import { showRedlinesTo } from "./redlineFeed.js";
 import {
   flushRedlineAutosaves,
   reprojectBoard,
@@ -504,6 +505,12 @@ const startBackgroundWork = () => {
   // asks for values as it adopts each layout.
   stopIfcExtraction = enableIfcExtraction();
   // ...and take them live from any Blender that has the model open.
+  //
+  // A Blender that opens a model is told the redlines on it straight away.
+  // Everything else the bridge carries is asked for when it is wanted, but a
+  // redline is pushed, so a Bonsai started after the last write would otherwise
+  // show nothing until the next mark was drawn.
+  onBlenderAppeared(showRedlinesTo);
   stopBonsaiBridge = startBonsaiBridge();
 
   // Pull in changes Bonsai makes to imported layouts - drawings added or

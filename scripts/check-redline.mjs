@@ -26,6 +26,7 @@ import path from "node:path";
 
 import { parseLayout, MM_TO_PX } from "../dist/server/bonsaiLayout.js";
 import {
+  drawingForMarks,
   elementFromMark,
   isOrphaned,
   listRedlines,
@@ -36,6 +37,7 @@ import {
   MARKS_SCHEMA,
 } from "../dist/server/redline.js";
 import { readDrawingView, planePointToModel } from "../dist/server/viewpoint.js";
+import { shapeOf } from "../dist/server/redlineProjection.js";
 
 let failures = 0;
 
@@ -97,6 +99,15 @@ console.log(
  */
 const MICRON_PX = (0.5 / 1e6) * Math.abs(view.matrix3[0][0]) * MM_TO_PX;
 const TOLERANCE_PX = 4 * MICRON_PX;
+/**
+ * The same bound in the model, where the projection for Bonsai lives.
+ *
+ * Plane metres are stored to six decimals, so each coordinate can be half a
+ * micron out and a relative point carries two of those - its own and its
+ * anchor's. Doubled again for headroom, as above. The plane is a rigid
+ * transform, so a micron on the plane is a micron in the model.
+ */
+const TOLERANCE_M = 4 * (0.5 / 1e6) * 2;
 console.log(
   `rounding to a micron of building allows ${TOLERANCE_PX.toExponential(2)} px of paper drift\n`,
 );
@@ -381,15 +392,118 @@ check(
 
 /* ------------------------------ off the edge ------------------------------- */
 
-const offSheet = markFromElement(view, placed, {
+/*
+ * Whether a mark belongs to this drawing is `drawingForMarks`'s question, not
+ * this conversion's. Handed a mark, it converts the mark: the view plane is the
+ * camera's placement and is infinite, and the viewBox is only the crop that was
+ * printed, so a point past the edge is a real place on that plane. The tests
+ * that matter are therefore about a mark that *straddles* the edge, which is
+ * the shape of a cloud drawn around a corner of a plan.
+ */
+const straddling = {
   ...cloud,
-  x: px(placed.x - 50),
-  y: px(placed.y - 50),
-});
+  // Far enough left that the first two vertices are off the drawing entirely.
+  x: px(placed.x - 20),
+  y: px(placed.y + placed.height * 0.25),
+};
+const across = markFromElement(view, placed, straddling);
+check("a mark straddling the edge is still anchored", across !== null);
+
+if (across) {
+  const back = elementFromMark(view, placed, across).element;
+  const worst = Math.max(
+    ...straddling.points.map(([dx, dy], i) =>
+      Math.hypot(back.points[i][0] - dx, back.points[i][1] - dy),
+    ),
+  );
+  check(
+    "and every vertex of it survives, inside the drawing and out",
+    worst < TOLERANCE_PX,
+    `worst vertex is ${worst.toExponential(1)} px out`,
+  );
+
+  // The bug this replaces: an off-drawing vertex came back null and was stored
+  // as [0, 0], which is not "unknown" - it is the anchor. A stroke leaving the
+  // drawing collapsed onto its own first point, and nothing said so.
+  // A closing vertex is legitimately back at the anchor; one that was drawn
+  // elsewhere is not.
+  const collapsed = across.points.filter(
+    ([u, v], i) => u === 0 && v === 0 && (straddling.points[i][0] !== 0 || straddling.points[i][1] !== 0),
+  );
+  check(
+    "and none of them collapsed onto the anchor",
+    collapsed.length === 0,
+    `${across.points.length} vertices, ${collapsed.length} wrongly at the origin`,
+  );
+
+  const anchor = planePointToModel(view, { u: across.at[0], v: across.at[1] });
+  const moved = { ...placed, x: placed.x + 40, y: placed.y - 15 };
+  const afterMove = markFromElement(view, moved, elementFromMark(view, moved, across).element);
+  const anchorAfter = planePointToModel(view, { u: afterMove.at[0], v: afterMove.at[1] });
+  const drift = Math.hypot(
+    anchorAfter.x - anchor.x,
+    anchorAfter.y - anchor.y,
+    anchorAfter.z - anchor.z,
+  );
+  check(
+    "and it follows the drawing from outside the frame just as well",
+    drift < TOLERANCE_M,
+    `${drift.toExponential(1)} m after a 40, -15 mm move`,
+  );
+}
+
+const refused = markFromElement(view, { ...placed, width: 0 }, cloud);
 check(
-  "a mark off the drawing is not anchored to it",
-  offSheet === null,
-  "the caller decides it belongs to the sheet",
+  "a placement with no area is refused rather than divided by",
+  refused === null,
+  "the only thing this conversion declines",
+);
+
+/* --------------------- which drawing a remark is about --------------------- */
+
+/*
+ * Against a made-up sheet rather than this one, so the answers are about the
+ * rule and not about what happens to be placed next door.
+ */
+const alone = [{ ...placed }];
+const neighbour = {
+  ...placed,
+  globalId: `${placed.globalId}-neighbour`,
+  x: placed.x - placed.width - 10,
+};
+const pair = [neighbour, { ...placed }]; // `placed` painted last, so topmost
+const mm = (x, y, width, height) => ({ x, y, width, height });
+
+check(
+  "a remark inside a drawing is about that drawing",
+  drawingForMarks(alone, [mm(placed.x + placed.width * 0.25, placed.y + placed.height * 0.25, 30, 20)])
+    ?.placed.globalId === placed.globalId,
+);
+check(
+  "a remark straddling its edge is about it too",
+  drawingForMarks(alone, [mm(placed.x - 5, placed.y + placed.height * 0.25, 30, 20)])?.placed
+    .globalId === placed.globalId,
+  "anchoring on the first corner filed this one as a sheet mark",
+);
+check(
+  "a remark touching no drawing is still about the sheet",
+  drawingForMarks(alone, [mm(placed.x - 900, placed.y - 900, 10, 10)]) === null,
+);
+check(
+  "a remark whose first mark is in the margin follows its other marks",
+  drawingForMarks(alone, [
+    mm(placed.x - 900, placed.y - 900, 10, 10),
+    mm(placed.x + placed.width * 0.25, placed.y + placed.height * 0.25, 30, 20),
+  ])?.placed.globalId === placed.globalId,
+  "a leader line drawn from the margin inwards",
+);
+check(
+  "a remark over two drawings is about the one it covers most",
+  drawingForMarks(pair, [
+    mm(neighbour.x + 10, neighbour.y - 5, 10, 10), // 10 x 5 mm of the neighbour
+    mm(placed.x + 10, placed.y - 5, 40, 10), // 40 x 5 mm of this one
+  ])?.placed.globalId === placed.globalId,
+  "neither corner is on a drawing, so this is the overlap rule alone",
 );
 
 // Not by shrinking the *placement*: that scales the drawing and the mark
@@ -493,6 +607,129 @@ try {
     isOrphaned({ ...redline, anchor: { ...redline.anchor, kind: "sheet" } }, new Set()) === false,
     "it was never anchored to a drawing",
   );
+  /* ------------------- projected for Bonsai to draw ---------------------- */
+
+  // Phase 3 sends Blender world metres and paper millimetres, so that the
+  // decorator has no plane arithmetic to do. The claims worth checking are the
+  // ones that could be wrong without looking wrong.
+  const cloudShape = shapeOf(view, mark);
+  check(
+    "a stroke projects to a polyline in the model",
+    cloudShape?.kind === "polyline" && cloudShape.points.length === 4 && cloudShape.closed,
+    cloudShape ? `${cloudShape.points.length} points, closed ${cloudShape.closed}` : "nothing",
+  );
+
+  // The first point has to be the anchor itself, in the model. Anything else
+  // means the offsets were applied in the wrong frame - which a round trip
+  // through this module would never catch, because it would be consistent.
+  const anchorInModel = planePointToModel(view, { u: mark.at[0], v: mark.at[1] });
+  const firstOff = Math.max(
+    Math.abs(cloudShape.points[0][0] - anchorInModel.x),
+    Math.abs(cloudShape.points[0][1] - anchorInModel.y),
+    Math.abs(cloudShape.points[0][2] - anchorInModel.z),
+  );
+  check(
+    "and its first point is the anchor, in the model",
+    firstOff < 1e-9,
+    `${firstOff.toExponential(2)} m`,
+  );
+
+  // Excalidraw repeats the first point to close a shape. The overlay says
+  // `closed` instead, so a decorator need not special-case a duplicate vertex -
+  // and the five stored points become four.
+  check(
+    "a closed stroke is not sent with its first point twice",
+    cloudShape.points.length === cloud.points.length - 1,
+    `${cloud.points.length} stored, ${cloudShape.points.length} sent`,
+  );
+
+  // **The projection does not depend on the sheet.** In Blender the drawing is
+  // viewed at the scale it was projected at; whatever rectangle a sheet gives
+  // it is a fact about the sheet. Nothing here takes a placement at all, and
+  // this is what says so.
+  // `remark` is the mark as it was re-derived after the drawing moved and the
+  // mark followed it across the paper - the same remark, stored again.
+  const movedShape = shapeOf(view, remark);
+  const sheetDrift = Math.max(
+    ...cloudShape.points.flatMap((p, i) =>
+      p.map((v, axis) => Math.abs(v - movedShape.points[i][axis])),
+    ),
+  );
+  check(
+    "moving the drawing on the sheet changes nothing in the model",
+    sheetDrift < TOLERANCE_M,
+    `${sheetDrift.toExponential(2)} m after a 73.4, -21.9 mm move`,
+  );
+
+  // A rescale is the other half of the same claim: the building did not move,
+  // so the world geometry is identical - while the pen, being paper, halves.
+  const halfShape = shapeOf(rescaled, mark);
+  const rescaleDrift = Math.max(
+    ...cloudShape.points.flatMap((p, i) =>
+      p.map((v, axis) => Math.abs(v - halfShape.points[i][axis])),
+    ),
+  );
+  check(
+    "redrawing at another scale changes nothing in the model either",
+    rescaleDrift < TOLERANCE_M,
+    `${rescaleDrift.toExponential(2)} m at half scale`,
+  );
+  check(
+    "but the pen halves, because a pen is paper",
+    Math.abs(halfShape.widthMm - cloudShape.widthMm / 2) < 1e-6,
+    `${cloudShape.widthMm.toFixed(4)} mm became ${halfShape.widthMm.toFixed(4)} mm`,
+  );
+  check(
+    "and the pen is the width it was drawn with, in paper millimetres",
+    Math.abs(cloudShape.widthMm - cloud.strokeWidth / MM_TO_PX) < 1e-4,
+    `${cloud.strokeWidth} px of canvas is ${cloudShape.widthMm.toFixed(4)} mm of paper`,
+  );
+
+  // Shapes whose extent is their geometry, each with its own outline. A
+  // rectangle that came back as a rectangle proves little; an ellipse that came
+  // back as a box would be a wrong answer drawn confidently.
+  const boxShape = shapeOf(view, boxMark);
+  check(
+    "a rectangle projects to its four corners",
+    boxShape.kind === "polyline" && boxShape.points.length === 4 && boxShape.closed,
+    `${boxShape.points.length} points`,
+  );
+  const ellipseShape = shapeOf(view, markFromElement(view, placed, { ...box, id: "mark0000000000000004", type: "ellipse" }));
+  check(
+    "an ellipse projects to a ring, not a box",
+    ellipseShape.points.length > 8 && ellipseShape.closed,
+    `${ellipseShape.points.length} segments`,
+  );
+  const diamondShape = shapeOf(view, markFromElement(view, placed, { ...box, id: "mark0000000000000005", type: "diamond" }));
+  check(
+    "a diamond projects to its four edge midpoints",
+    diamondShape.points.length === 4 && diamondShape.closed,
+    `${diamondShape.points.length} points`,
+  );
+
+  const labelShape = shapeOf(view, labelMark);
+  check(
+    "a note projects as text at a point, sized in paper millimetres",
+    labelShape?.kind === "text" &&
+      labelShape.text === label.text &&
+      Math.abs(labelShape.sizeMm - label.fontSize / MM_TO_PX) < 1e-4,
+    labelShape ? `${labelShape.sizeMm.toFixed(3)} mm type` : "nothing",
+  );
+
+  // Refusing to draw is the right answer for a shape this cannot work out. A
+  // fallback box would be a mark the reviewer never made, in a place they never
+  // put one, and nothing about it would look wrong in the viewport.
+  check(
+    "a type it does not know is not drawn as a box",
+    shapeOf(view, { ...boxMark, element: { ...boxMark.element, type: "embeddable" } }) === null,
+    "a mark that does not appear beats a mark that was never drawn",
+  );
+  check(
+    "and neither is an empty note",
+    shapeOf(view, { ...labelMark, element: { ...labelMark.element, text: "  " } }) === null,
+    "nothing to say, nothing to draw",
+  );
+
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

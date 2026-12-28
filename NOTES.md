@@ -795,6 +795,11 @@ undo. And the undo turned out to corrupt the placement's own baseline as well,
 which made a working reprojection look broken — so `resyncPlacements` heals that
 on page open too.
 
+**Done — a mark need not be inside its drawing.** A remark is anchored to the
+drawing its marks cover most, not to whatever sits under the corner of the
+first one, and geometry outside the printed crop is captured like any other —
+see *A projection has a frame; the plane it projects onto does not* below.
+
 Still to come: attribution, sheet-anchored marks, the manual commit action, and
 a label typed inside a shape — Excalidraw bound text, which carries `containerId`
 rather than a group id and so is filed as a redline of its own rather than part
@@ -892,6 +897,30 @@ undoes it. Still to ride on it: replacing manual `import:sheets` -
 `sourcePage: "drawings"` already answers with the sheet and drawing lists - and
 selecting an element in Blender from a redline, which needs its own request in
 the `sheets` handler.
+
+**Done — redlines on screen in Bonsai** (`redlineProjection.ts`,
+`redlineFeed.ts`, and a `RedlineDecorator` in Bonsai's `decoration.py`). A mark
+drawn in SketchSpace appears over the drawing in Blender's viewport, in camera
+view, in the colour it was drawn in. The Bonsai half is a `setRedlines` case in
+`handle_sheets_operator` and a decorator with no Blender object behind it; the
+SketchSpace half projects each record into world-metre polylines keyed by the
+drawing's GlobalId and pushes them on the same trigger as a redline write.
+
+The unit split is the whole design: **geometry in world metres, pen widths and
+type sizes in paper millimetres**, the paper scale taken from the drawing's own
+`ifc:matrix3` rather than from any sheet rectangle. Blender does no plane
+arithmetic at all - it receives coordinates it can draw. The projection is a
+pure module for that reason, so `npm run check:redline` exercises it with no
+password, no port and no Blender: moving the drawing on the sheet changes
+nothing in the model, redrawing it at another scale changes nothing either, and
+the pen halves, because a pen is paper.
+
+Nothing is written to the IFC and no undo step is left: a redline is a remark
+*about* the model, held by whoever is reviewing, and promoting one into an
+`IfcAnnotation` is a separate and deliberate act. Display is advisory - a Bonsai
+without the handler never answers, which is logged once and then dropped, and
+nothing is inconsistent as a result, because the records are the truth and the
+viewport is a view of them.
 
 Worth upstreaming separately: `drawings_data` currently sends only `{name, path}`.
 Adding the GlobalId is a two-line change and obviously useful to any consumer.
@@ -2084,6 +2113,143 @@ canvas is not a faithful copy of the file:
   of a pixel of drift into every single reprojection to no purpose. It is used
   only when it disagrees with the file by more than `PLACEMENT_EPSILON`, which
   is exactly the case where the canvas knows something the file does not.
+
+### A projection has a frame; the plane it projects onto does not
+
+A mark half on a drawing and half off it — a cloud round the corner of a plan,
+an arrow from a note in the margin — did not appear in Bonsai, and the reason
+was two independent refusals, both of them a bounds check doing a job that was
+never asked of it.
+
+`sheetPointToPlane` returned null outside the placement, on the stated
+reasoning that "extrapolating a projection past the edge of what it describes
+is worse than saying so". That is right for the Alt+click probe, which asks
+*what is at this point* and must not answer about a point off the drawing. It
+is wrong for capturing geometry, because the thing being extrapolated is not
+the projection, it is the **view plane**: the camera's placement, which is
+infinite. The viewBox is only the crop that was printed. A point beyond it is a
+real place on that plane, and it converts back identically after a move or a
+rescale, because `ifc:matrix3` is affine everywhere and not just inside the
+frame. The mirror direction, `planePointToSheet`, had already worked this out —
+it returns coordinates plus an `inside` flag. The two now match.
+
+The damage was worse than a refusal. `markFromElement` turned a null vertex
+into `[0, 0]`, and `[0, 0]` is not "unknown" — it is the anchor. Every vertex
+that left the drawing was quietly moved onto the stroke's own first point, so a
+mark that did get written came back mangled rather than missing. A fallback
+value drawn from the same space as the real values cannot be told apart from
+one.
+
+The second refusal was the writer's. A redline was anchored to the drawing
+under the **top-left corner of its first mark**, so a mark whose corner hung
+into the margin was filed as a sheet mark — not written, not projected, not
+sent. From the canvas that is indistinguishable from the feature not working.
+`drawingForMarks` asks the question the remark actually poses: which drawing do
+these rectangles cover most. A corner that does land on a drawing still settles
+it, taken in scene order, so the common case is decided exactly as before and a
+zero-area mark still has a say.
+
+The general shape: **`drawingUnder` was answering a question nobody had asked
+it.** It was written for a click, reused for a remark, and a remark is not a
+point.
+
+### A push has to carry everything, because it replaces everything
+
+`setRedlines` replaces whatever Blender is showing: a push is the whole truth,
+not a delta, which is the only way a deleted mark ever leaves the screen. That
+makes two obvious implementations wrong.
+
+The first is scope. Two boards can look at the same model - nothing stops it,
+and a per-discipline board is a reasonable way to work - and pushing one board's
+marks would have wiped the other board's off the viewport, silently, until
+somebody drew on the other board again.
+
+So the push answers two different questions from two different scopes. **Which
+Blenders to tell** comes from the board that changed, because no other model's
+content changed and no other Blender should be bothered. **What to tell each of
+them** comes from every board, because what arrives is the complete picture for
+that model. The same reasoning puts a source into the projection with an empty
+list as soon as its layout is matched, rather than only when it has marks:
+without that, deleting the last mark on a model projects to nothing, pushes
+nothing, and leaves it on screen forever.
+
+The second mistake bit later and is the subtler one. A layout being rewritten
+makes `parseLayout` throw, and the projection skipped that sheet and carried on
+- `continue`, under a comment reading "mid-write; the next push carries it".
+That was true when a push was a delta. What it carries now is that sheet's marks
+*missing*, and a layout is rewritten precisely when Bonsai regenerates, which is
+when the marks matter most. A source whose projection could not be completed is
+now sent nothing at all, so it keeps showing what it has until it can be told
+everything. **A partial truth and the whole truth have the same type**, which is
+what makes this class of bug invisible at the call site.
+
+An unreadable *drawing* goes the other way deliberately: it costs its own marks
+rather than every mark on the model, because one permanently broken SVG should
+not take the rest of the feature down with it. Logged once per file, since the
+alternative is a redline that looks like it was never made.
+
+### A feature that does nothing should say that it is doing nothing
+
+The push-on-appear hook above was built, tested and correct, and a restarted
+Blender still showed no marks until `bim.open_layout` was run by hand. The
+reason had nothing to do with redlines: **Bonsai's *Keep Web Connection*
+preference was off**, so the restarted Blender never reconnected to its own web
+server. `Web.keep_connection` returns `None` and unregisters its timer when that
+preference is off; what reconnects a Blender after that is a sheet operator
+calling `ensure_web_connection()`, and `open_layout` is one. So the "fix" was
+connecting Blender, by a side effect of an unrelated operator.
+
+Diagnosis took three wrong theories before any measurement, which is the real
+lesson. What settled it in one read was asking the running Blender what it
+held - `RedlineOverlays.by_drawing` empty, handler installed, camera right,
+viewport in camera view - because that immediately ruled out the whole drawing
+half and pointed back at the wire. **A state dump beats a hypothesis.**
+
+Two things worth keeping:
+
+- **`WebProperties.is_connected` lied, and now does not.** It read `True` while
+  `tool.Web.is_connected()`, which asks the socket.io client, read `False` - the
+  flag lives on the scene and is restored from the file, and Bonsai's own panel
+  shows that flag, so it said *connected* when nothing was.
+  `restore_connection_state` exists precisely to stop the panel misreporting
+  and handled only the other direction: it returned early when there was no
+  client, leaving whatever the file held. It now writes both props from the
+  client either way. Fixed in OpeningDesign's Bonsai build, not upstream;
+  `check_operator_queue` already carried a comment about not trusting the flag,
+  so someone had met this before.
+- **The only trace of this was an absence.** No connected Blender holding a
+  model meant no source in the projection, meant no push, meant no log line -
+  and "no log line" is indistinguishable from the feature being broken. It now
+  says so once per board, and names the preference. A silent no-op is the
+  hardest kind of bug to report and the cheapest kind to make loud.
+
+### Pushed data needs a way in for a listener that arrives late
+
+Everything else on the bridge is pulled - a panel asks, Bonsai answers - so a
+Blender that starts late catches up on its first poll. Redlines are pushed, on a
+write, so a Bonsai opened after the last write would show nothing at all until
+somebody happened to draw the next mark. It looks exactly like the feature not
+working.
+
+`blender_connect` is the obvious hook and it is too early: a connection says
+which Blender, not which file it holds, and nothing can be sent until a layout
+can be matched to a path. The announcement therefore hangs off the template
+values instead, which carry the model path - fired when that path *changes*,
+since the values themselves arrive every couple of seconds and are usually
+identical. Clearing the remembered path when a Blender goes silent or
+disconnects is what makes a recovery announce itself again.
+
+### Bonsai's decorators measure in paper metres and call them millimetres
+
+`get_camera_width_mm` returns `scale * camera.data.ortho_scale` - a 1:100 view
+20 m wide gives 0.2 - so its "mm" are paper *metres*, and the `0.00025` that
+every decorator multiplies by is not a magic constant at all: it is a 0.25 mm
+pen. `get_viewport_drawing_scale` answers in pens, not in millimetres.
+
+Worth knowing before writing a decorator that carries real millimetres on the
+wire. `px_per_paper_mm` does the conversion once and says why, rather than
+carrying the 0.00025 around; `draw_label`'s `font_size_mm` already takes true
+millimetres, so text needed no conversion at all. The asymmetry is the trap.
 
 ### Reading a projection is a file open, and the same ones get opened over and over
 

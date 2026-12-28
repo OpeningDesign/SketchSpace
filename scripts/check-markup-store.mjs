@@ -928,6 +928,82 @@ try {
     `type is ${rescued.fontSize.toFixed(3)} px, half of 20, with the record's ${fontOnDisk} m intact`,
   );
 
+  /* ------------------------- a mark across the edge ------------------------- */
+
+  // A cloud drawn around the corner of a plan: its top-left corner is off the
+  // drawing and most of it is on. Anchoring a remark on the corner of its first
+  // mark filed this as a sheet mark, so it was never written and never reached
+  // Bonsai - which looked exactly like the mark being ignored.
+  //
+  // Last, because it adds a mark the rest of the script does not expect.
+  // What `stroke()` draws, in sheet millimetres rather than canvas pixels -
+  // getting that wrong puts the whole mark in the margin and proves nothing.
+  const boxW = 40 / MM_TO_PX;
+  const boxH = 30 / MM_TO_PX;
+  // Where the drawing is *now*, read the way the writer reads it: this script
+  // has dragged and rescaled it, and regenerating the sheet renumbered every
+  // group, so neither the layout it started from nor a groupKey still finds it.
+  // The GlobalId does.
+  const { placementsAsDrawn } = await import("../dist/server/drawingSizes.js");
+  const current = placementsAsDrawn(parseLayout(layoutPath));
+  const at = current.find((p) => p.kind === "drawing" && p.globalId === drawing.globalId);
+  const others = current.filter((p) => p.kind === "drawing" && p !== at);
+  const onAnother = (x, y) =>
+    others.some((p) => x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height);
+  const overlapsAnother = (box) =>
+    others.some(
+      (p) =>
+        Math.min(box.x + boxW, p.x + p.width) > Math.max(box.x, p.x) &&
+        Math.min(box.y + boxH, p.y + p.height) > Math.max(box.y, p.y),
+    );
+
+  // Whichever edge of this drawing has clear space beside it - so the answer is
+  // about the overlap rule and not about what else this sheet happens to place.
+  // Half the mark hangs off the edge, half of it is on the drawing.
+  const corner = [
+    { x: at.x - boxW / 2, y: at.y + at.height / 2 },
+    { x: at.x + at.width / 2, y: at.y - boxH / 2 },
+    { x: at.x - boxW / 2, y: at.y - boxH / 2 },
+  ].find((c) => !onAnother(c.x, c.y) && !overlapsAnother(c));
+
+  if (!corner) {
+    console.log("  --   every edge of this drawing abuts another; skipping the straddle check");
+  } else {
+    const straddleId = "01EDGEEDGEEDGEEDGEEDGEEDGE";
+    applyUpdate(page.id, [
+      stroke(
+        "edge1",
+        { x: corner.x * MM_TO_PX, y: corner.y * MM_TO_PX },
+        {
+          index: "Zedge1",
+          groupIds: ["g2"],
+          customData: { redline: { id: straddleId } },
+        },
+      ),
+    ]);
+    pushBoardToRedlines(board.id, true);
+
+    const straddleRecord = readRedline(projectDir, straddleId);
+    check(
+      "a mark straddling a drawing's edge is written, not written off as a sheet mark",
+      straddleRecord !== null,
+      `corner at ${corner.x.toFixed(1)}, ${corner.y.toFixed(1)} mm, outside the drawing`,
+    );
+    check(
+      "and it is anchored to the drawing it overlaps",
+      straddleRecord?.redline.anchor.kind === "model" &&
+        straddleRecord?.redline.anchor.drawing === drawing.globalId,
+      `${straddleRecord?.redline.anchor.kind} / ${straddleRecord?.redline.anchor.drawing}`,
+    );
+    check(
+      "and the vertices outside the drawing are kept, not collapsed onto the anchor",
+      straddleRecord?.marks[0]?.points?.every(
+        ([u, v], i) => i === 0 || u !== 0 || v !== 0,
+      ) === true,
+      `${JSON.stringify(straddleRecord?.marks[0]?.points)}`,
+    );
+  }
+
   console.log(
     failures === 0
       ? `\nall ${"checks"} passed`

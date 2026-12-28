@@ -667,7 +667,7 @@ places it.
 
 ### Redlines, written beside the model
 
-A mark drawn over a drawing is written into the project repo as a **redline**,
+A mark drawn on a drawing is written into the project repo as a **redline**,
 beside the layouts and the drawings it annotates:
 
 ```
@@ -686,6 +686,13 @@ by follow logic. Move the drawing on the sheet and the mark moves with it;
 regenerate the drawing at a different scale and the mark still surrounds the
 same part of the building, at the same size on the building, half the size on
 the page.
+
+**A mark does not have to be inside the drawing** — a cloud around a corner of
+the plan, an arrow from a note in the margin, a box overhanging the edge. The
+drawing a remark is about is the one its marks cover most, so a mark that hangs
+off the edge is anchored like any other and the half outside is kept where it
+was drawn. A mark touching no drawing at all belongs to the sheet, and is not
+written yet.
 
 **A markup is a drawing on the building, so everything in it with a size
 scales** — position, extent, stroke width and text size alike. A cloud that
@@ -779,6 +786,43 @@ written without writing it.
 
 The format and the reasoning behind every choice in it are in
 [roadmapping/markup-record.md](roadmapping/markup-record.md).
+
+### Redlines on screen in Bonsai
+
+A mark drawn in SketchSpace also appears over the drawing in Blender's viewport.
+Look through the drawing's camera — the marks are there, in the colour they were
+drawn in, at the size they were drawn at.
+
+What arrives in Blender is coordinates, nothing else: each mark is projected
+into **world metres** in SketchSpace, with its pen width and type size in
+**paper millimetres** taken from the drawing's own scale. So moving the drawing
+on the sheet changes nothing in the viewport, and regenerating it at another
+scale changes only the weight of the pen — the same thing that happens on paper.
+
+- **Nothing is written to the IFC**, and no undo step is left in Blender. A
+  redline is a remark *about* the model rather than a part of it; turning one
+  into an `IfcAnnotation` would be a separate, deliberate act.
+- **It is held in memory and goes with the session.** Closing Blender loses
+  nothing: the records are the truth and the viewport is a view of them.
+- **A model Blender has not got is skipped.** Redlines name their drawing by
+  GlobalId, so another project's marks have nothing to draw them on and are
+  dropped rather than guessed at.
+- **A Blender that opens the model is told straight away**, including one
+  started long after the marks were drawn — *provided it is connected*. Turn on
+  **Keep Web Connection** (below): without it a restarted Blender never
+  reconnects, and nothing live reaches it until a sheet operator connects it by
+  hand. Older Bonsai builds can show *connected* while they are not — that flag
+  is saved with the scene, and `restore_connection_state` only ever corrected it
+  upwards; OpeningDesign's build fixes it. When no connected
+  Blender has a board's model, the server log says so rather than going quiet.
+- **Display is advisory.** A Bonsai without the handler never answers; that is
+  logged once and then left alone, and the marks are unaffected.
+
+It needs the bridge from the live values above, plus two additions to Bonsai
+that no pull request carries yet: a `setRedlines` case in the `sheets` web
+handler and a `RedlineDecorator` in `decoration.py`. Both are in OpeningDesign's
+Bonsai build. The viewport also has to be in camera view — that is how Bonsai's
+own drawing decorations work, and these ride on the same handler.
 
 ### Deleting a drawing from a sheet
 

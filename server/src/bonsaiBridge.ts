@@ -139,7 +139,32 @@ const isExtract = (value: unknown): value is IfcExtract =>
 
 const forget = (connection: Connection, blenderId: string) => {
   connection.blenders.delete(blenderId);
+  modelOf.delete(sourceOf(connection.port, blenderId));
   setLiveValues(sourceOf(connection.port, blenderId), null);
+};
+
+/**
+ * Which model each Blender last said it had open.
+ *
+ * Only so that a Blender arriving with a model can be announced once. A
+ * `blender_connect` is too early for that: a connection says nothing about
+ * which file it holds, and nothing can be sent to it until a layout can be
+ * matched to a path.
+ */
+const modelOf = new Map<string, string>();
+let appeared: ((source: string) => void) | null = null;
+
+/**
+ * Be told when a Blender opens a model, including one that was already running
+ * when this server started.
+ *
+ * Everything else here is asked for when it is wanted; redlines are pushed, so
+ * a Blender that connects after the last push would show nothing until the next
+ * mark was drawn. Registered from `index.ts` rather than called from here, to
+ * keep the bridge unaware of what a redline is.
+ */
+export const onBlenderAppeared = (listener: (source: string) => void): void => {
+  appeared = listener;
 };
 
 const connect = (port: number) => {
@@ -201,7 +226,17 @@ const connect = (port: number) => {
       return;
     }
     // A model never saved has no path to match layouts against.
-    setLiveValues(sourceOf(port, blenderId), values.ifc ? values : null);
+    const source = sourceOf(port, blenderId);
+    setLiveValues(source, values.ifc ? values : null);
+
+    // Announced on the file changing, not on every poll: the values arrive every
+    // couple of seconds and are usually the same ones.
+    if (values.ifc && modelOf.get(source) !== values.ifc) {
+      modelOf.set(source, values.ifc);
+      appeared?.(source);
+    } else if (!values.ifc) {
+      modelOf.delete(source);
+    }
   });
 
   socket.on("sheet_edit_result", (message: unknown) => {
@@ -233,6 +268,8 @@ type EditResult = {
   stillPlaced?: boolean;
   /** Every drawing in the model, for a tool offering to add one. */
   drawings?: BonsaiDrawing[];
+  /** How many redlines Bonsai took to draw, of those it was sent. */
+  drawn?: number;
   /** Where the sheet's layout is after the edit; it moves when a sheet is renamed. */
   layout?: string;
   kind?: string;
@@ -407,6 +444,30 @@ export const askToSetValues = async (
   return { changed: answer.changed ?? [], layout: answer.layout || layout };
 };
 
+/**
+ * Hand a Blender this board's redlines to draw in its drawing views.
+ *
+ * The overlay carries world metres and paper millimetres, so Bonsai has no
+ * plane arithmetic to do - see `redlineProjection.ts` for why those two units
+ * and not others. Each redline names the drawing it belongs to by GlobalId,
+ * which is what a decorator can match against the active camera.
+ *
+ * This replaces whatever that Blender was holding rather than adding to it: the
+ * records are the truth, a push is the whole of it, and a redline deleted in
+ * SketchSpace has to disappear from the viewport rather than linger as the one
+ * copy nothing can remove.
+ *
+ * @returns how many Bonsai actually took, which is not necessarily how many
+ *   were sent - a drawing that is not in this model is not its to draw.
+ */
+export const askToShowRedlines = async (
+  source: string,
+  redlines: unknown[],
+): Promise<number> => {
+  const answer = await ask(source, { type: "setRedlines", redlines });
+  return typeof answer.drawn === "number" ? answer.drawn : redlines.length;
+};
+
 const poll = () => {
   const now = Date.now();
   for (const connection of connections.values()) {
@@ -416,6 +477,7 @@ const poll = () => {
     for (const blender of [...connection.blenders.values()]) {
       if (now - blender.lastAnswer > SILENCE_MS) {
         // Hung, or busy for a long time: its last answer may no longer be true.
+        modelOf.delete(sourceOf(connection.port, blender.id));
         setLiveValues(sourceOf(connection.port, blender.id), null);
       }
       blender.unanswered++;

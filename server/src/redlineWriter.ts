@@ -17,9 +17,10 @@ import path from "node:path";
 import { MM_TO_PX, parseLayout } from "./bonsaiLayout.js";
 import { listPages } from "./db.js";
 import { placementsAsDrawn } from "./drawingSizes.js";
+import { pushBoardRedlines } from "./redlineFeed.js";
 import { flushLayoutAutosave } from "./layoutWriter.js";
 import {
-  drawingUnder,
+  drawingForMarks,
   elementFromMark,
   listRedlines,
   markFromElement,
@@ -190,11 +191,19 @@ export const pushBoardToRedlines = (boardId: string, write: boolean): RedlinePus
     }
 
     for (const [id, marks] of grouped) {
-      // The redline as a whole is anchored to one drawing: the one under its
-      // first mark. A remark spanning two drawings is one remark about the
-      // first of them, which is a better answer than splitting it in two.
-      const first = marks[0]!;
-      const found = drawingUnder(placements, first.x / MM_TO_PX, first.y / MM_TO_PX);
+      // The redline as a whole is anchored to one drawing, chosen from the
+      // rectangles all of its marks occupy - not from the corner of the first
+      // one, which filed a mark straddling the edge of a drawing as a sheet
+      // mark and so kept it out of the model entirely.
+      const found = drawingForMarks(
+        placements,
+        marks.map((el) => ({
+          x: el.x / MM_TO_PX,
+          y: el.y / MM_TO_PX,
+          width: span(el.width) / MM_TO_PX,
+          height: span(el.height) / MM_TO_PX,
+        })),
+      );
       if (!found) {
         // Sheet-anchored: a general note, a titleblock mark. Deliberately not
         // written yet - see the note at the end of this file.
@@ -651,6 +660,14 @@ export const writeBoardRedlines = (boardId: string): Reprojection[] => {
   for (const e of result.errors) {
     console.warn(`[sketchspace] redlines ${boardId}: ${e}`);
   }
+
+  // And on to whichever Blender holds the model, to be drawn in its drawing
+  // views. After the write rather than before it, so what Blender is shown is
+  // what is on disk; not awaited, because a reviewer's mark is stored whether
+  // or not Blender is listening and a socket has no business on the critical
+  // path of saving.
+  pushBoardRedlines(boardId);
+
   return patched;
 };
 

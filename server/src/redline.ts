@@ -212,6 +212,77 @@ export const drawingUnder = (
   return null;
 };
 
+/** A rectangle on the sheet, in millimetres, with its sides the right way round. */
+export type SheetBox = { x: number; y: number; width: number; height: number };
+
+const normalise = (box: SheetBox): SheetBox => ({
+  x: Math.min(box.x, box.x + box.width),
+  y: Math.min(box.y, box.y + box.height),
+  width: Math.abs(box.width),
+  height: Math.abs(box.height),
+});
+
+const overlapArea = (box: SheetBox, placed: Placement): number => {
+  const across = Math.min(box.x + box.width, placed.x + placed.width) - Math.max(box.x, placed.x);
+  const down = Math.min(box.y + box.height, placed.y + placed.height) - Math.max(box.y, placed.y);
+  return across > 0 && down > 0 ? across * down : 0;
+};
+
+/**
+ * The drawing a redline is about, given the rectangles its marks occupy.
+ *
+ * `drawingUnder` asks about a point, which is the right question for a click
+ * and the wrong one for a remark. A cloud drawn around the corner of a plan, an
+ * arrow starting in the margin and ending on a wall, a note bracketed to a
+ * detail - each has a corner outside the drawing, and anchoring on the corner
+ * filed them as sheet marks, so they never reached the model or Bonsai.
+ *
+ * Two passes, in this order:
+ *
+ * 1. **A mark whose own anchor lands on a drawing settles it**, taken in scene
+ *    order, so the common case is decided exactly as before and a zero-area
+ *    mark - a dot, a single-point path - still has a say.
+ * 2. **Otherwise the drawing the marks overlap most**, summed over every mark,
+ *    topmost winning a tie. A remark spanning two drawings is one remark about
+ *    the one it mostly covers, which beats splitting it or dropping it.
+ *
+ * Still null when nothing is touched at all: that mark is sheet-anchored, and
+ * saying so is right.
+ */
+export const drawingForMarks = (
+  placements: readonly Placement[],
+  boxes: readonly SheetBox[],
+): { placed: Placement; view: DrawingView } | null => {
+  for (const box of boxes) {
+    const found = drawingUnder(placements, box.x, box.y);
+    if (found) {
+      return found;
+    }
+  }
+
+  const ranked: { placed: Placement; area: number }[] = [];
+  for (let i = placements.length - 1; i >= 0; i--) {
+    const placed = placements[i]!;
+    if (placed.kind !== "drawing") {
+      continue;
+    }
+    const area = boxes.reduce((sum, box) => sum + overlapArea(normalise(box), placed), 0);
+    if (area > 0) {
+      ranked.push({ placed, area });
+    }
+  }
+  // Stable, so the reverse document order above breaks ties: the topmost wins.
+  ranked.sort((a, b) => b.area - a.area);
+
+  for (const { placed } of ranked) {
+    const view = readDrawingView(placed.href);
+    if (view) {
+      return { placed, view };
+    }
+  }
+  return null;
+};
+
 /* ------------------------------ scene <-> mark ----------------------------- */
 
 /**
@@ -369,8 +440,9 @@ export const markFromElement = (
       (element.x + w) / MM_TO_PX,
       (element.y + h) / MM_TO_PX,
     );
-    // Null when the far corner falls off the drawing. The anchor is still good,
-    // so the mark is kept and its size left to be recovered from the element.
+    // Null only on a degenerate placement. A corner past the edge of the
+    // drawing is converted like any other: a box drawn half off the plan is
+    // half off the plan, not a box of unknown size.
     if (far) {
       mark.size = [round(far.u - origin.u), round(far.v - origin.v)];
     }
@@ -387,9 +459,12 @@ export const markFromElement = (
         (element.x + dx) / MM_TO_PX,
         (element.y + dy) / MM_TO_PX,
       );
-      return p
-        ? [round(p.u - origin.u), round(p.v - origin.v)]
-        : [0, 0];
+      // A vertex past the edge of the drawing used to come back null and was
+      // stored as [0, 0] - which is not "unknown", it is the anchor, so a
+      // stroke leaving the drawing collapsed onto its own first point. Only a
+      // degenerate placement can refuse now, and then the whole mark is gone
+      // before this line.
+      return p ? [round(p.u - origin.u), round(p.v - origin.v)] : [0, 0];
     });
   }
 

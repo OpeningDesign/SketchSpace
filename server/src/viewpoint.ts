@@ -575,31 +575,44 @@ export const sheetPointToModel = (
 /**
  * A point on the sheet, in millimetres, to plane metres.
  *
- * What a redline's geometry is captured in: the author clicks on a sheet, and
- * this is where that lands on the drawing's plane. Null outside the placement,
- * for the same reason as `sheetPointToModel` - a mark there belongs to the
- * sheet, and extrapolating a projection past the edge of what it describes is
- * worse than saying so.
+ * What a redline's geometry is captured in: the author draws on a sheet, and
+ * this is where that lands on the drawing's plane.
+ *
+ * `inside` is false past the edge of the drawing, and the point is returned
+ * anyway - the mirror of `planePointToSheet`, and for the same reason. The view
+ * plane is the camera's placement and is infinite; the viewBox is only the crop
+ * that was printed. A point beyond it is a real place on that plane - where the
+ * camera would have seen it had the crop been wider - and it converts back
+ * identically after the drawing is moved or redrawn at another scale, because
+ * `ifc:matrix3` is affine everywhere, not just inside the frame.
+ *
+ * That matters for a mark that straddles the edge: a cloud drawn around a
+ * corner of the plan, an arrow starting in the margin. Refusing the outside
+ * half did not make such a mark sheet-anchored, it mangled it.
+ *
+ * Deciding *whether* a mark belongs to this drawing is a different question,
+ * and `inside` is there to answer it. The Alt+click probe wants the strict
+ * answer and keeps it: `sheetPointToModel` still returns null.
  */
 export const sheetPointToPlane = (
   view: DrawingView,
   placed: PlacedRect,
   sheetXMm: number,
   sheetYMm: number,
-): PlanePoint | null => {
+): (PlanePoint & { inside: boolean }) | null => {
   if (placed.width <= 0 || placed.height <= 0) {
     return null;
   }
   const u = (sheetXMm - placed.x) / placed.width;
   const v = (sheetYMm - placed.y) / placed.height;
-  if (!within(u) || !within(v)) {
-    return null;
-  }
-  return drawingPointToPlane(
-    view,
-    view.viewBox.x + u * view.viewBox.width,
-    view.viewBox.y + v * view.viewBox.height,
-  );
+  return {
+    ...drawingPointToPlane(
+      view,
+      view.viewBox.x + u * view.viewBox.width,
+      view.viewBox.y + v * view.viewBox.height,
+    ),
+    inside: within(u) && within(v),
+  };
 };
 
 /**
