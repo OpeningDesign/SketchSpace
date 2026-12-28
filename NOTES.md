@@ -804,6 +804,71 @@ plane metres, the Excalidraw element stored verbatim apart from its size and
 position, no automatic committing, and identity deferred to the forge with a
 share-link path for reviewers who have no account there.
 
+**Not built, and deliberately: marks on references and schedules.** Only a
+placement of `kind: "drawing"` can carry a redline - `drawingUnder` skips
+everything else, which is also why Alt+click answers *no drawing is under that
+point* over a reference. Looked at in December 2026 and parked; the finding is
+worth keeping because the two cases are nothing alike.
+
+A **reference** is three different things wearing one `data-type`, and that is
+the finding worth keeping:
+
+1. **A projection from this project's model.**
+   `references/DETAIL - PLAN - HANGING SHELF .svg` carries `ifc:plane`,
+   `ifc:matrix3`, `ifc:guid` and a `data-scale` of 6"=1'-0". Geometrically it is
+   a drawing like any other, and the existing machinery would follow it through
+   moves and rescales.
+2. **A projection printed from another IFC entirely** - a detail borrowed from a
+   different project. Its plane is in that model's world coordinates and its
+   guids name that model's entities, so a mark on it is anchored to a building
+   this project does not contain. The arithmetic still works; the meaning is the
+   problem. *Two models in a project, and which one a redline means* below is
+   about choosing between two files that are **both in the project**, and the
+   mechanism it settles on deliberately ignores any model that is not one of
+   them, because the value arrives over HTTP and reaches `readFileSync`. A
+   foreign reference is the case where the right answer is a file nobody has.
+   Guids being globally unique means a wrong model yields *nothing* rather than
+   a false match, so nothing silently misreports - but a redline whose anchor
+   can never be resolved is a different kind of record from one whose anchor
+   can, and that probably wants saying on its face rather than being discovered
+   when someone tries to open it.
+3. **A plain SVG with no `ifc:` anything** - drawn in Inkscape, scanned, taken
+   from a manufacturer. Nothing to anchor to at all, exactly like a schedule.
+
+So **`data-type` predicts nothing about what a mark on it can mean.** The file
+does, and the test already exists: `readDrawingView` returns null for anything
+without a usable plane and matrix, which is how `drawingUnder` would decide if
+it were not short-circuiting on `kind` first. Capability belongs to the file;
+the placement's category is a label Bonsai wrote for its own reasons.
+
+Which also means one fallback covers more than it looked: a placement-anchored
+mark - offset from the top-left corner in the document's own millimetres - is
+what a schedule needs *and* what a dumb reference needs, and the same code
+would serve a drawing whose SVG turns out to be unparseable.
+
+A **schedule** is not. `schedules/DOOR SCHEDULE.svg` has no plane, no matrix and
+no guid - a table at a declared 384.6 x 51.8 mm. There is nothing in the
+building to anchor to, so the only honest anchor is the placement itself: an
+offset from the document's top-left corner in the document's own millimetres.
+That makes a mark follow a schedule moved on the sheet, and stay on the row it
+was put on when rows are added below, because the offset is from the corner
+rather than a fraction of the box. A schedule regenerated at a different type
+size would leave the mark at the same millimetre rather than the same cell,
+which is as good as it gets without parsing the table.
+
+Two things either case would have to solve:
+
+- **Identity is weaker than a drawing's.** Bonsai writes
+  `data-document = str(document.id())` - an IFC step id, not a GlobalId - and
+  IfcOpenShell reuses the id of a deleted entity, which is the exact instability
+  the drawing path escaped by anchoring to the GlobalId. The stabler key for a
+  document is its file path, which `parseLayout` already resolves.
+- **`PlacementKind` does not know about schedules.** Bonsai writes
+  `data-type = document.Scope.lower()`, so one arrives as `"other"`. And
+  `drawingSizes` overrides the rectangle only for `kind === "drawing"`, so a
+  regenerated schedule or reference keeps a stale box on the canvas - the bug
+  class fixed for drawings, still live for both of these.
+
 One thing that doc turns up which is this codebase's problem rather than the
 schema's: `author` cannot be filled in honestly today. The gate is
 one shared password and usernames are self-declared presence labels, so every
