@@ -758,8 +758,20 @@ is a lie the probe has to refuse* below.
 
 Still to come: the markup store itself, and drawing an anchored mark back onto a
 sheet whose drawing has moved — `modelPointToSheet` is already the function that
-does it. Neither needs more arithmetic; they need the schema decisions in
-`roadmapping/`.
+does it. Neither needs more arithmetic. The schema decisions they were waiting
+on are now made, in `roadmapping/markup-record.md`: one folder per redline,
+positions in plane metres and sizes in paper millimetres, the Excalidraw element
+stored verbatim apart from its position, no automatic committing, and identity
+deferred to the forge with a share-link path for reviewers who have no account
+there.
+
+Two things that doc turns up which are this codebase's problem rather than the
+schema's. A mark is anchored in its stored form but is an independent element in
+the live scene, so a drawing moved by one person slides out from under another
+person's mark until a reload puts it back — the fix is the same hook as the
+resize snap-back. And `author` cannot be filled in honestly today: the gate is
+one shared password and usernames are self-declared presence labels, so every
+mark is a guest's until forge login lands.
 
 ### BCF
 
