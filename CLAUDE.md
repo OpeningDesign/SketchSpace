@@ -314,11 +314,13 @@ titleblocks". What bites:
   one is skipped for 30 s.
 - **Loopback only.** Bonsai's server binds `127.0.0.1`, so the bridge needs
   SketchSpace and Blender on the same machine.
-- **The Bonsai changes live in `C:\IfcOpenShell_worktrees\v0.8.0`** (Ryan's
-  build branch). Blender runs Bonsai from a linked checkout, and which one
-  changes - check before assuming:
+- **The Bonsai changes live in `C:\IfcOpenShell`** (Ryan's Frankenstein build
+  branch), which is what Blender 5.2 loads. It moved there on 2026-11-14 from
+  `C:\IfcOpenShell_worktrees\v0.8.0`, which is now dead - Blender runs Bonsai
+  from a linked checkout and which one changes, so check before assuming:
   `(Get-Item "$env:APPDATA\Blender Foundation\Blender\5.2\extensions\.local\lib\python3.13\site-packages\bonsai" -Force).Target`.
-  Upstream PRs are cherry-picked onto `v0.9.0` separately.
+  Upstream PRs are cherry-picked onto branches based on `v0.9.0` separately; see
+  *Which Bonsai you need* in the README for which PR carries what.
 - **Blender does not run timers headless.** To test the bridge in
   `blender --background`, call `tool.Web.check_operator_queue()` in a loop
   yourself; everything else - the real server, the real client - is live.

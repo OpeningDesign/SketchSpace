@@ -478,6 +478,14 @@ real `sioserver.py`, the real client, a real model loaded, an unsaved rename -
 was tested with `blender --background` by calling the queue processor in a
 loop, which is all Blender's timer does.
 
+**Say which Bonsai is needed in one place, not in each section that needs it.**
+Three sections of the README each stated part of the answer, and when the
+redline work was cherry-picked onto #9555 one of them still read "two additions
+to Bonsai that no pull request carries yet" - true when written, wrong the
+moment the branch was pushed. A requirement restated in three places goes stale
+in two of them. There is now a *Which Bonsai you need* table at the top of the
+Bonsai section and the rest link to it.
+
 ### Launching from Blender
 
 **Bonsai's `layout_svg_command` is `Popen` with no shell.** Every argument is its

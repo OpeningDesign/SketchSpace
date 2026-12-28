@@ -372,6 +372,26 @@ round-tripping.
 sheet is a page. Once a project is imported the two stay in step automatically,
 in both directions.
 
+### Which Bonsai you need
+
+Most of this works with a stock Bonsai. The **Layout SVG Command** preference
+used below is upstream, so opening a sheet from Blender needs no patch, and
+neither does any command-line import or anything that reads a saved `.ifc` —
+those go through the layout files and IfcOpenShell, not through Blender.
+
+Two open pull requests carry everything that needs a patched Bonsai. Both are in
+OpeningDesign's build; neither is merged upstream yet.
+
+| Pull request | What it gives you |
+| --- | --- |
+| [IfcOpenShell#9555](https://github.com/IfcOpenShell/IfcOpenShell/pull/9555) | Everything live: title and titleblock values read from the model in memory, editing them from the browser, adding and removing drawings on a sheet, and redlines drawn in Blender's viewport. It is the `sheets` web handler (`handle_sheets_operator`, `setRedlines`), the *Keep Web Connection* preference, `RedlineDecorator` in `decoration.py`, and the connection-state fix behind [#10675](https://github.com/IfcOpenShell/IfcOpenShell/issues/10675). |
+| [IfcOpenShell#9557](https://github.com/IfcOpenShell/IfcOpenShell/pull/9557) | Recovery for a model reopened after a rename that was never saved in Blender (`restore_all_moved_files`). Worth taking with #9555 rather than on its own. |
+
+Without them nothing breaks and nothing is lost. Values come from the saved
+file, the editing panel says to open the model instead, and redlines are still
+written beside the model exactly as before — only the live half goes quiet.
+Each section below repeats the requirement where it applies.
+
 ### From Blender
 
 Set Bonsai's **Layout SVG Command** preference to (one line, JSON):
@@ -512,12 +532,9 @@ before. The Docker image does not include one.
 **Live values need three things:**
 
 - **A Bonsai that can answer.** It needs the `sheets` web handler and the
-  *Keep Web Connection* preference —
-  [IfcOpenShell#9555](https://github.com/IfcOpenShell/IfcOpenShell/pull/9555),
-  which also carries the editing requests below. It is worth taking
-  [IfcOpenShell#9557](https://github.com/IfcOpenShell/IfcOpenShell/pull/9557)
-  with it, which recovers a model reopened after a rename that was never saved.
-  Both are in OpeningDesign's Bonsai build; neither is upstream yet.
+  *Keep Web Connection* preference, both from
+  [IfcOpenShell#9555](https://github.com/IfcOpenShell/IfcOpenShell/pull/9555) —
+  see [Which Bonsai you need](#which-bonsai-you-need).
 - **Blender connected to Bonsai's web server.** In Bonsai's preferences, under
   *Other → Web UI*, turn on **Keep Web Connection**. Blender then connects in
   the background whenever it runs - starting Bonsai's web server if needed,
@@ -813,15 +830,20 @@ scale changes only the weight of the pen — the same thing that happens on pape
   reconnects, and nothing live reaches it until a sheet operator connects it by
   hand. Older Bonsai builds can show *connected* while they are not — that flag
   is saved with the scene, and `restore_connection_state` only ever corrected it
-  upwards; OpeningDesign's build fixes it. When no connected
+  upwards; OpeningDesign's build fixes it, and it is filed upstream as
+  [IfcOpenShell#10675](https://github.com/IfcOpenShell/IfcOpenShell/issues/10675).
+  When no connected
   Blender has a board's model, the server log says so rather than going quiet.
 - **Display is advisory.** A Bonsai without the handler never answers; that is
   logged once and then left alone, and the marks are unaffected.
 
-It needs the bridge from the live values above, plus two additions to Bonsai
-that no pull request carries yet: a `setRedlines` case in the `sheets` web
-handler and a `RedlineDecorator` in `decoration.py`. Both are in OpeningDesign's
-Bonsai build. The viewport also has to be in camera view — that is how Bonsai's
+It needs the bridge from the live values above, plus two additions to Bonsai: a
+`setRedlines` case in the `sheets` web handler and a `RedlineDecorator` in
+`decoration.py`. Both ride on
+[IfcOpenShell#9555](https://github.com/IfcOpenShell/IfcOpenShell/pull/9555) with
+the rest of the live work, and both are in OpeningDesign's Bonsai build — see
+[Which Bonsai you need](#which-bonsai-you-need). The viewport also has to be in
+camera view — that is how Bonsai's
 own drawing decorations work, and these ride on the same handler.
 
 ### Deleting a drawing from a sheet
