@@ -37,6 +37,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join, relative as relativePath, resolve } from "node:path";
 
 import { parseLayout } from "../dist/server/bonsaiLayout.js";
+import { placementsAsDrawn, RESIZE_EPSILON_MM } from "../dist/server/drawingSizes.js";
 import { readProjectRepo } from "../dist/server/projectRepo.js";
 import {
   cameraForView,
@@ -132,7 +133,13 @@ if (!WANTED) {
   process.exit(0);
 }
 
-const placed = layout.placements.find((p) => p.kind === "drawing" && nameOf(p) === WANTED);
+// Through `placementsAsDrawn`, as every conversion between paper and the model
+// does: a drawing regenerated at another scale keeps its old rectangle in the
+// layout until Bonsai reflows the sheet, and the drawing's own size is what it
+// is actually drawn at.
+const placed = placementsAsDrawn(layout).find(
+  (p) => p.kind === "drawing" && nameOf(p) === WANTED,
+);
 check(`sheet has a drawing "${WANTED}"`, Boolean(placed));
 if (!placed) {
   console.log();
@@ -205,7 +212,8 @@ console.log();
 // that ratio and nothing else here would notice.
 check(
   "placement rectangle matches the drawing's own size",
-  near(placed.width, view.viewBox.width, 1e-3) && near(placed.height, view.viewBox.height, 1e-3),
+  near(placed.width, view.viewBox.width, RESIZE_EPSILON_MM) &&
+    near(placed.height, view.viewBox.height, RESIZE_EPSILON_MM),
   `${placed.width.toFixed(4)} x ${placed.height.toFixed(4)} mm vs viewBox ` +
     `${view.viewBox.width.toFixed(4)} x ${view.viewBox.height.toFixed(4)}`,
 );

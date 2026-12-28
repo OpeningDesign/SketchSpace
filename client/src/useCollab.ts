@@ -2,6 +2,7 @@ import { CaptureUpdateAction, reconcileElements } from "@excalidraw/excalidraw";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "./api";
+import { newRedlineId, oldestRedlineId } from "./redlineId";
 import { getSocket, request } from "./socket";
 
 import type { Board, Page, PresenceUser } from "./types";
@@ -19,9 +20,24 @@ type AnyElement = OrderedExcalidrawElement & { fileId?: string };
 /** The rectangle a Bonsai-owned image is supposed to occupy, in scene pixels. */
 type Rect = { x: number; y: number; width: number; height: number };
 
+/** The redline a mark already belongs to, if it has been stamped. */
+const redlineIdOf = (el: AnyElement): string | null =>
+  (el.customData as { redline?: { id?: string } } | undefined)?.redline?.id ?? null;
+
 /** True for the images a layout owns: drawings, view-titles, the titleblock. */
 const isBonsai = (el: AnyElement): boolean =>
   Boolean((el.customData as { bonsai?: unknown } | undefined)?.bonsai);
+
+/**
+ * A text element with nothing in it, which is not a remark about anything.
+ *
+ * Undoing a note leaves one behind: the undo reverts what was typed and the
+ * element itself only goes on a second undo. Giving it a redline id would file
+ * an invisible, empty note in the project repo, so it is left unnamed until it
+ * has something to say. The server declines to write one for the same reason.
+ */
+const isEmptyText = (el: AnyElement): boolean =>
+  el.type === "text" && (el as { text?: string }).text?.trim() === "";
 
 /**
  * Under a tenth of a pixel is the server's own rounding - it writes placement
@@ -147,6 +163,71 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
   }, [excalidrawAPI]);
 
   /**
+   * Give every mark a redline id, and make a group agree on one.
+   *
+   * The id has to live on the element rather than be read off `groupIds`,
+   * because Excalidraw mints a fresh group id whenever something is ungrouped
+   * and regrouped - which would orphan the record, and any issue bound to it,
+   * every time someone tidied their selection.
+   *
+   * So: a mark with no id gets one. A mark in a group adopts the group's
+   * oldest id, which is how several strokes become one remark rather than
+   * several. Oldest rather than first-selected so that the result does not
+   * depend on the order things were clicked, or on which person grouped them.
+   *
+   * Ungrouping deliberately does *not* split a redline. The marks keep the id
+   * they agreed on, because splitting a remark in two is a decision a person
+   * should make explicitly, not a side effect of tidying a selection.
+   */
+  const stampRedlines = useCallback(() => {
+    if (!excalidrawAPI) {
+      return;
+    }
+    const all = excalidrawAPI.getSceneElementsIncludingDeleted() as readonly AnyElement[];
+
+    // What each group has already settled on, before anything is minted: a
+    // group with one named member should adopt that name, not invent a new one.
+    const byGroup = new Map<string, string[]>();
+    for (const el of all) {
+      const group = el.groupIds?.at(-1);
+      const id = redlineIdOf(el);
+      if (!isBonsai(el) && !el.isDeleted && group && id) {
+        byGroup.set(group, [...(byGroup.get(group) ?? []), id]);
+      }
+    }
+
+    let changed = false;
+    const next = all.map((el) => {
+      if (isBonsai(el) || el.isDeleted || isEmptyText(el)) {
+        return el;
+      }
+      const group = el.groupIds?.at(-1);
+      const want =
+        (group ? oldestRedlineId(byGroup.get(group) ?? []) : null) ??
+        redlineIdOf(el) ??
+        newRedlineId();
+      if (redlineIdOf(el) === want) {
+        return el;
+      }
+      changed = true;
+      return {
+        ...el,
+        customData: { ...(el.customData ?? {}), redline: { id: want } },
+        version: el.version + 1,
+        versionNonce: Math.floor(Math.random() * 2 ** 31),
+        updated: Date.now(),
+      };
+    });
+
+    if (changed) {
+      excalidrawAPI.updateScene({
+        elements: next as unknown as OrderedExcalidrawElement[],
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    }
+  }, [excalidrawAPI]);
+
+  /**
    * A resize is corrected when the pointer comes up, not during the drag:
    * Excalidraw recomputes the size from the pointer on every move, so undoing
    * it mid-gesture is a fight it would win on the next event anyway.
@@ -160,7 +241,12 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
     // not ours to decide. A frame later the scene has settled either way.
     const up = () => {
       dragging.current = false;
-      requestAnimationFrame(snapBack);
+      requestAnimationFrame(() => {
+        snapBack();
+        // A finished stroke, a completed group: both land here, and both need
+        // an id before the server's two second debounce writes the record.
+        stampRedlines();
+      });
     };
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("pointerup", up, true);
@@ -170,7 +256,7 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", up, true);
     };
-  }, [snapBack]);
+  }, [snapBack, stampRedlines]);
 
   /** Pull down any images referenced by these elements that we don't have. */
   const ensureFiles = useCallback(
@@ -433,6 +519,13 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
       if (!dragging.current && changed.some(isBonsai)) {
         snapBack();
       }
+      // Likewise a mark that arrived without a gesture: pasted, imported, or
+      // undone back into existence. Mid-drag is left alone - bumping an
+      // element's version while Excalidraw is still mutating it invites a
+      // fight, and a stroke is stamped the moment the pointer comes up anyway.
+      if (!dragging.current && changed.some((el) => !isBonsai(el))) {
+        stampRedlines();
+      }
 
       for (const [fileId, file] of Object.entries(files)) {
         if (uploadedFiles.current.has(fileId)) {
@@ -451,7 +544,7 @@ export const useCollab = (boardId: string, initialPageId: string | null = null) 
           });
       }
     },
-    [boardId, excalidrawAPI, snapBack],
+    [boardId, excalidrawAPI, snapBack, stampRedlines],
   );
 
   const onPointerUpdate = useCallback(

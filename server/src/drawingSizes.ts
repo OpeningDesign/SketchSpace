@@ -19,8 +19,10 @@
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { intrinsicSizeMm } from "./bonsaiLayout.js";
+import { intrinsicSizeMm, parseLayout } from "./bonsaiLayout.js";
 import { config } from "./config.js";
+
+import type { Layout, Placement } from "./bonsaiLayout.js";
 
 type Entry = {
   mtimeMs: number;
@@ -143,3 +145,100 @@ export const drawingSizeMm = (
   scheduleSave();
   return measured;
 };
+
+/* -------------------- the size a drawing is actually drawn -------------------- */
+
+/**
+ * How far each drawing is from the size its layout gives it.
+ *
+ * Regenerating a drawing at a different scale does not resize its placement: the
+ * layout keeps the old width and height until Bonsai reflows the sheet
+ * (`update_sheet_drawing_sizes`, run by Open Layout and Create Sheets). Drawing
+ * the new file into the old box would stretch it, so the file's own size wins.
+ */
+/**
+ * Below this (mm) a drawing counts as the size its layout gives it.
+ *
+ * Bonsai's reflow writes the rectangle to two decimals, so a drawing whose root
+ * declares 70.2736 mm gets a box of 70.27 - a stretch of one part in twenty
+ * thousand, three microns on the paper. Treating that as a resize would mean
+ * every sheet Bonsai has ever reflowed reporting itself stretched.
+ */
+export const RESIZE_EPSILON_MM = 0.01;
+
+const drawingDeltas = (layout: Layout): Map<string, { width: number; height: number }> => {
+  const deltas = new Map<string, { width: number; height: number }>();
+  for (const p of layout.placements) {
+    if (p.kind !== "drawing" || p.role !== "foreground") {
+      continue;
+    }
+    const size = drawingSizeMm(p.href);
+    if (!size) {
+      continue;
+    }
+    const width = size.width - p.width;
+    const height = size.height - p.height;
+    if (Math.abs(width) > RESIZE_EPSILON_MM || Math.abs(height) > RESIZE_EPSILON_MM) {
+      deltas.set(p.groupKey, { width, height });
+    }
+  }
+  return deltas;
+};
+
+/**
+ * Whether any drawing on this sheet is no longer the size its layout gives it -
+ * cheap, reading only each drawing's first few KB. Used to decide whether a
+ * sheet is worth re-syncing on adoption; a drawing regenerated while the server
+ * was down would otherwise stay stretched until something else changed.
+ */
+export const drawingSizesChanged = (layoutPath: string): boolean => {
+  try {
+    return drawingDeltas(parseLayout(layoutPath)).size > 0;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * A placement rewritten to the size its drawing actually is.
+ *
+ * The view-title moves with the bottom edge exactly as Bonsai's reflow moves it,
+ * and `imgY` follows, so the layout writer sees no move and does not push one
+ * back. The layout file is left alone: Bonsai writes those sizes when it
+ * reflows, and this then agrees with it.
+ */
+export const resizeToDrawings = (layout: Layout): ((p: Placement) => Placement) => {
+  const deltas = drawingDeltas(layout);
+  if (deltas.size === 0) {
+    return (p) => p;
+  }
+
+  return (p) => {
+    const delta = deltas.get(p.groupKey);
+    if (!delta) {
+      return p;
+    }
+    if (p.role === "foreground") {
+      return { ...p, width: p.width + delta.width, height: p.height + delta.height };
+    }
+    if (p.role === "view-title") {
+      return { ...p, y: p.y + delta.height, imgY: p.imgY + delta.height };
+    }
+    return p;
+  };
+};
+
+/**
+ * A sheet's placements at the sizes its drawings actually are.
+ *
+ * **Everything that converts between paper and the model has to go through
+ * this.** The canvas has resized drawings to their own size since the feature
+ * existed, and for a while the redline store and the Alt+click probe did not:
+ * they read the layout's rectangle raw. A drawing regenerated at half scale
+ * then had the new file's viewBox mapped onto the old box, which is a two-times
+ * stretch, and the two cancelled - so marks came back at exactly the paper
+ * positions they already had while the drawing under them halved. It looked
+ * precisely like reprojection not firing.
+ */
+export const placementsAsDrawn = (layout: Layout): Placement[] =>
+  layout.placements.map(resizeToDrawings(layout));

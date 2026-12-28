@@ -36,7 +36,7 @@
  * unloaded - which is the point, because that is how most reviewers will have
  * it.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 
 /** Rows, as they appear in the attribute. */
 export type Mat3 = readonly [
@@ -143,6 +143,21 @@ const decodeEntities = (text: string): string =>
     .replace(/&amp;/g, "&");
 
 /**
+ * Cached by mtime and size, the way `parseLayout` does it.
+ *
+ * A projection is a dozen numbers off the front of a file that is usually
+ * hundreds of kilobytes, and the same drawings are asked about over and over:
+ * once per mark on every autosave, once per Alt+click. On a Dropbox path the
+ * open is what costs, not the parsing - this codebase has measured that at
+ * 135 ms cold - so re-reading a drawing that has not changed is the one thing
+ * worth avoiding here.
+ *
+ * Null results are cached too. A titleblock is asked about as often as a
+ * drawing and is never going to become one.
+ */
+const views = new Map<string, { mtimeMs: number; size: number; view: DrawingView | null }>();
+
+/**
  * Read the projection off a drawing SVG.
  *
  * Returns null for anything that is not a Bonsai drawing with a view group -
@@ -151,6 +166,22 @@ const decodeEntities = (text: string): string =>
  * the mark as sheet-anchored rather than failing.
  */
 export const readDrawingView = (svgPath: string): DrawingView | null => {
+  let stats;
+  try {
+    stats = statSync(svgPath);
+  } catch {
+    return null;
+  }
+  const hit = views.get(svgPath);
+  if (hit && hit.mtimeMs === stats.mtimeMs && hit.size === stats.size) {
+    return hit.view;
+  }
+  const view = parseDrawingView(svgPath);
+  views.set(svgPath, { mtimeMs: stats.mtimeMs, size: stats.size, view });
+  return view;
+};
+
+const parseDrawingView = (svgPath: string): DrawingView | null => {
   let svg: string;
   try {
     svg = readFileSync(svgPath, "utf8");
@@ -361,6 +392,95 @@ export const readDrawingGeometry = (svgPath: string): ElementGeometry[] => {
 /* -------------------------------- the maths -------------------------------- */
 
 /**
+ * A point on the drawing's plane, in metres.
+ *
+ * The frame a redline is stored in. It is the view plane's own 2D coordinate
+ * system: `u` along the plane's local x, `v` along its local y, both in metres,
+ * with the plane's origin at (0, 0).
+ *
+ * Why this rather than world metres or paper millimetres, which the module also
+ * speaks. Paper millimetres move under a mark the moment a drawing is
+ * regenerated at another scale, because `ifc:matrix3` carries the scale and
+ * changes with it; `ifc:plane` is the view's placement and does not. World
+ * metres are stable but three-dimensional, and a 2D remark has no honest depth
+ * to put in the third number. Plane metres are both stable and two-dimensional,
+ * and nothing is lost: world coordinates are one multiply away whenever BCF or
+ * a viewer wants them.
+ */
+export type PlanePoint = { u: number; v: number };
+
+/**
+ * The drawing's own user units to plane metres.
+ *
+ * This is the inverse of `ifc:matrix3`, written out rather than inverted
+ * generally: the embedded matrix is identity in z and w, so there is nothing to
+ * invert there. The y negation is the same one `draw.py` applies reading its own
+ * output back - SVG's y axis points down and the plane's does not.
+ */
+export const drawingPointToPlane = (
+  view: DrawingView,
+  svgX: number,
+  svgY: number,
+): PlanePoint => {
+  const [[a, b, tx], [c, d, ty]] = view.matrix3;
+  const det = a * d - b * c;
+  const px = (d * (svgX - tx) - b * (svgY - ty)) / det;
+  const py = (-c * (svgX - tx) + a * (svgY - ty)) / det;
+  return { u: px, v: -py };
+};
+
+/** Plane metres back to the drawing's own user units. */
+export const planePointToDrawing = (
+  view: DrawingView,
+  point: PlanePoint,
+): { x: number; y: number } => {
+  const [[a, b, tx], [c, d, ty]] = view.matrix3;
+  const py = -point.v;
+  return { x: a * point.u + b * py + tx, y: c * point.u + d * py + ty };
+};
+
+/**
+ * Plane metres to the model, `depth` metres off the plane.
+ *
+ * The plane is a 4x4 placing the view in the world: its first two columns are
+ * the axes `u` and `v` run along, the third is the normal, the fourth is the
+ * origin.
+ */
+export const planePointToModel = (
+  view: DrawingView,
+  point: PlanePoint,
+  depth = 0,
+): ModelPoint => {
+  const [r0, r1, r2] = view.plane;
+  return {
+    x: r0[0] * point.u + r0[1] * point.v + r0[2] * depth + r0[3],
+    y: r1[0] * point.u + r1[1] * point.v + r1[2] * depth + r1[3],
+    z: r2[0] * point.u + r2[1] * point.v + r2[2] * depth + r2[3],
+  };
+};
+
+/**
+ * The model to plane metres, plus how far off the plane the point sits.
+ *
+ * `plane`'s rotation is orthonormal - a view basis, not an arbitrary transform -
+ * so its inverse is its transpose and no division is needed.
+ */
+export const modelPointToPlane = (
+  view: DrawingView,
+  point: ModelPoint,
+): PlanePoint & { depth: number } => {
+  const [r0, r1, r2] = view.plane;
+  const dx = point.x - r0[3];
+  const dy = point.y - r1[3];
+  const dz = point.z - r2[3];
+  return {
+    u: r0[0] * dx + r1[0] * dy + r2[0] * dz,
+    v: r0[1] * dx + r1[1] * dy + r2[1] * dz,
+    depth: r0[2] * dx + r1[2] * dy + r2[2] * dz,
+  };
+};
+
+/**
  * A point in the drawing's own user units, to a point in the model.
  *
  * `depth` is how far behind the drawing's plane to place the result, in metres,
@@ -374,26 +494,8 @@ export const drawingPointToModel = (
   svgX: number,
   svgY: number,
   depth = 0,
-): ModelPoint => {
-  const [[a, b, tx], [c, d, ty]] = view.matrix3;
-  const det = a * d - b * c;
-
-  // The inverse of the 2D affine, applied to (svgX, svgY). Writing it out beats
-  // a general 4x4 inversion: the embedded matrix is identity in z and w, so
-  // depth passes through untouched, which is exactly what draw.py relies on.
-  const px = (d * (svgX - tx) - b * (svgY - ty)) / det;
-  const py = (-c * (svgX - tx) + a * (svgY - ty)) / det;
-
-  // SVG's y axis points down; the drawing plane's does not.
-  const ly = -py;
-
-  const [r0, r1, r2] = view.plane;
-  return {
-    x: r0[0] * px + r0[1] * ly + r0[2] * depth + r0[3],
-    y: r1[0] * px + r1[1] * ly + r1[2] * depth + r1[3],
-    z: r2[0] * px + r2[1] * ly + r2[2] * depth + r2[3],
-  };
-};
+): ModelPoint =>
+  planePointToModel(view, drawingPointToPlane(view, svgX, svgY), depth);
 
 /**
  * A point in the model, back to the drawing's own user units.
@@ -413,19 +515,8 @@ export const modelPointToDrawing = (
   view: DrawingView,
   point: ModelPoint,
 ): { x: number; y: number; depth: number } => {
-  const [r0, r1, r2] = view.plane;
-  const dx = point.x - r0[3];
-  const dy = point.y - r1[3];
-  const dz = point.z - r2[3];
-
-  // Transposed rotation: the local axes are the plane's columns.
-  const px = r0[0] * dx + r1[0] * dy + r2[0] * dz;
-  const ly = r0[1] * dx + r1[1] * dy + r2[1] * dz;
-  const depth = r0[2] * dx + r1[2] * dy + r2[2] * dz;
-
-  const py = -ly;
-  const [[a, b, tx], [c, d, ty]] = view.matrix3;
-  return { x: a * px + b * py + tx, y: c * px + d * py + ty, depth };
+  const local = modelPointToPlane(view, point);
+  return { ...planePointToDrawing(view, local), depth: local.depth };
 };
 
 /**
@@ -479,6 +570,60 @@ export const sheetPointToModel = (
     view.viewBox.y + v * view.viewBox.height,
     depth,
   );
+};
+
+/**
+ * A point on the sheet, in millimetres, to plane metres.
+ *
+ * What a redline's geometry is captured in: the author clicks on a sheet, and
+ * this is where that lands on the drawing's plane. Null outside the placement,
+ * for the same reason as `sheetPointToModel` - a mark there belongs to the
+ * sheet, and extrapolating a projection past the edge of what it describes is
+ * worse than saying so.
+ */
+export const sheetPointToPlane = (
+  view: DrawingView,
+  placed: PlacedRect,
+  sheetXMm: number,
+  sheetYMm: number,
+): PlanePoint | null => {
+  if (placed.width <= 0 || placed.height <= 0) {
+    return null;
+  }
+  const u = (sheetXMm - placed.x) / placed.width;
+  const v = (sheetYMm - placed.y) / placed.height;
+  if (!within(u) || !within(v)) {
+    return null;
+  }
+  return drawingPointToPlane(
+    view,
+    view.viewBox.x + u * view.viewBox.width,
+    view.viewBox.y + v * view.viewBox.height,
+  );
+};
+
+/**
+ * Plane metres back to millimetres on the sheet.
+ *
+ * The direction that runs on every render: a stored mark, put back where it
+ * belongs on a sheet whose drawing may since have moved, been rescaled or been
+ * regenerated. Coordinates come back even when `inside` is false, because a mark
+ * whose anchor has drifted off the edge of a regenerated drawing is something to
+ * show and flag rather than silently drop.
+ */
+export const planePointToSheet = (
+  view: DrawingView,
+  placed: PlacedRect,
+  point: PlanePoint,
+): { x: number; y: number; inside: boolean } => {
+  const local = planePointToDrawing(view, point);
+  const u = (local.x - view.viewBox.x) / view.viewBox.width;
+  const v = (local.y - view.viewBox.y) / view.viewBox.height;
+  return {
+    x: placed.x + u * placed.width,
+    y: placed.y + v * placed.height,
+    inside: within(u) && within(v),
+  };
 };
 
 /**

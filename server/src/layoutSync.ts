@@ -20,7 +20,7 @@ import path from "node:path";
 
 import { assetPath, writeAsset } from "./assets.js";
 import { inlineNestedImages, MM_TO_PX, parseLayout } from "./bonsaiLayout.js";
-import { drawingSizeMm } from "./drawingSizes.js";
+import { drawingSizesChanged, resizeToDrawings } from "./drawingSizes.js";
 import { cachedAssetFor, rememberAsset } from "./linkedAssets.js";
 import { newId, recordFile } from "./db.js";
 import { indexBetween } from "./fracIndex.js";
@@ -38,8 +38,32 @@ export type SyncSummary = {
   changed: SyncElement[];
 };
 
-/** A placement is identified within its page by group + role. */
-const keyOf = (groupKey: string, role: string) => `${groupKey}::${role}`;
+/**
+ * What makes a placement the *same* placement across a sync.
+ *
+ * Not the group key, which is what the write-back addresses a group by and is
+ * nowhere near stable enough to be an identity. Bonsai reassigns `data-id` when
+ * it regenerates a sheet, and Inkscape adds an `id` of its own - `id="g13"` - to
+ * every group the first time a layout is saved. Either one changes the group key
+ * of every placement on the sheet, and matching on it then sees thirteen brand
+ * new drawings and thirteen that have vanished: the page is rebuilt, the
+ * rebuilt placements land on top of everything, and a board's marks disappear
+ * underneath them. That is a real afternoon, from one drawing moved in Inkscape.
+ *
+ * The GlobalId survives both, which is the whole reason the format carries it.
+ * A titleblock has none and there is exactly one per sheet, so it identifies
+ * itself by being the titleblock. Anything else with no GlobalId falls back to
+ * the group key and is no worse off than before.
+ */
+const keyOf = (
+  globalId: string | null | undefined,
+  kind: string | undefined,
+  groupKey: string,
+  role: string,
+): string => {
+  const stable = globalId ?? (kind === "titleblock" ? "titleblock" : groupKey);
+  return `${stable}::${role}`;
+};
 
 /**
  * SyncElement is deliberately loose - the server types only the fields
@@ -216,72 +240,10 @@ const templateRenderers = (layout: Layout, layoutPath: string): TemplateRenderin
 };
 
 /**
- * Placements with each drawing at the size of the drawing itself.
- *
- * Regenerating a drawing at a different size does not resize its placement:
- * the layout keeps the old width and height until Bonsai reflows the sheet
- * (`update_sheet_drawing_sizes`, run by Open Layout and Create Sheets). Drawing
- * the new file into the old box stretches it, so the file's own size wins here,
- * and the view-title moves with the bottom edge exactly as Bonsai's reflow moves
- * it. The layout is left alone: Bonsai writes those sizes when it reflows, and
- * this then agrees with it.
- *
- * `imgY` follows the title, so the writer sees no move and does not push one
- * back.
+ * Re-exported: a sheet is checked for resized drawings as part of adopting it,
+ * and the watcher asks this module about sheets.
  */
-const drawingDeltas = (layout: Layout): Map<string, { width: number; height: number }> => {
-  const deltas = new Map<string, { width: number; height: number }>();
-  for (const p of layout.placements) {
-    if (p.kind !== "drawing" || p.role !== "foreground") {
-      continue;
-    }
-    const size = drawingSizeMm(p.href);
-    if (!size) {
-      continue;
-    }
-    const width = size.width - p.width;
-    const height = size.height - p.height;
-    if (Math.abs(width) > 0.01 || Math.abs(height) > 0.01) {
-      deltas.set(p.groupKey, { width, height });
-    }
-  }
-  return deltas;
-};
-
-/**
- * Whether any drawing on this sheet is no longer the size its layout gives it -
- * cheap, reading only each drawing's first few KB. Used to decide whether a
- * sheet is worth re-syncing on adoption; a drawing regenerated while the server
- * was down would otherwise stay stretched until something else changed.
- */
-export const drawingSizesChanged = (layoutPath: string): boolean => {
-  try {
-    return drawingDeltas(parseLayout(layoutPath)).size > 0;
-  } catch {
-    return false;
-  }
-};
-
-const resizeToDrawings = (layout: Layout): ((p: Placement) => Placement) => {
-  const deltas = drawingDeltas(layout);
-  if (deltas.size === 0) {
-    return (p) => p;
-  }
-
-  return (p) => {
-    const delta = deltas.get(p.groupKey);
-    if (!delta) {
-      return p;
-    }
-    if (p.role === "foreground") {
-      return { ...p, width: p.width + delta.width, height: p.height + delta.height };
-    }
-    if (p.role === "view-title") {
-      return { ...p, y: p.y + delta.height, imgY: p.imgY + delta.height };
-    }
-    return p;
-  };
-};
+export { drawingSizesChanged };
 
 /**
  * Diff a page's imported placements against the layout on disk.
@@ -312,11 +274,32 @@ export const syncPageWithLayout = (
 
   const mine = new Map<string, PlacedElement>();
   let maxIndex: string | null = null;
+  // The lowest-stacked thing that is *not* a placement - which in practice means
+  // the bottom of the marks. New placements go underneath it; see `nextIndex`.
+  let markFloor: string | null = null;
   for (const el of current) {
     const b = (el.customData as { bonsai?: Record<string, unknown> } | undefined)
       ?.bonsai;
     if (b?.layout === layoutPath && typeof b.groupKey === "string") {
-      mine.set(keyOf(b.groupKey, String(b.role ?? "content")), el as PlacedElement);
+      const k = keyOf(
+        b.globalId as string | null | undefined,
+        b.kind as string | undefined,
+        b.groupKey,
+        String(b.role ?? "content"),
+      );
+      // A live element beats a deleted one for the same identity. Boards that
+      // were rebuilt before identity moved to the GlobalId hold both: the old
+      // group key deleted, the new one live. Letting the deleted one win would
+      // revive it and leave the page with two of every drawing.
+      const prior = mine.get(k);
+      if (!prior || (prior.isDeleted && !el.isDeleted)) {
+        mine.set(k, el as PlacedElement);
+      }
+    }
+    if (!b && !el.isDeleted && typeof el.index === "string") {
+      if (markFloor === null || el.index < markFloor) {
+        markFloor = el.index;
+      }
     }
     if (typeof el.index === "string" && (maxIndex === null || el.index > maxIndex)) {
       maxIndex = el.index;
@@ -325,7 +308,7 @@ export const syncPageWithLayout = (
 
   if (options.templatesOnly) {
     for (const p of layout.placements) {
-      const existing = mine.get(keyOf(p.groupKey, p.role));
+      const existing = mine.get(keyOf(p.globalId, p.kind, p.groupKey, p.role));
       const render = rendererFor(p);
       if (!existing || existing.isDeleted || !render) {
         continue;
@@ -346,11 +329,33 @@ export const syncPageWithLayout = (
     return { added, updated, removed, changed };
   }
 
+  /**
+   * Where a newly imported placement goes in the stack.
+   *
+   * Underneath the marks, when there are any. A drawing is the thing being
+   * marked up - it is background - and a placement added above an existing mark
+   * hides it completely: the titleblock alone covers the whole sheet. The mark
+   * is still there and still selectable, which makes it look like a rendering
+   * bug rather than an ordering one, and cost an hour to see.
+   *
+   * With no marks on the page the old behaviour stands: straight on top, in the
+   * layout's own order.
+   */
+  let below: string | null = null;
+  const nextIndex = (): string => {
+    if (markFloor !== null) {
+      below = indexBetween(below, markFloor);
+      return below;
+    }
+    maxIndex = indexBetween(maxIndex, null);
+    return maxIndex;
+  };
+
   const seen = new Set<string>();
 
   for (const raw of layout.placements) {
     const p = resized(raw);
-    const key = keyOf(p.groupKey, p.role);
+    const key = keyOf(p.globalId, p.kind, p.groupKey, p.role);
     seen.add(key);
     const existing = mine.get(key);
 
@@ -359,8 +364,7 @@ export const syncPageWithLayout = (
       if (!fileId) {
         continue;
       }
-      maxIndex = indexBetween(maxIndex, null);
-      changed.push(placementToElement(p, fileId, maxIndex, layoutPath));
+      changed.push(placementToElement(p, fileId, nextIndex(), layoutPath));
       added++;
       continue;
     }

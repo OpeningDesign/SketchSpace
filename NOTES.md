@@ -756,20 +756,56 @@ lasted the probe mapped clicks through the rectangle the drawing used to occupy.
 refuses rather than answers if it ever sees one anyway. See *A stretched drawing
 is a lie the probe has to refuse* below.
 
-Still to come: the markup store itself, and drawing an anchored mark back onto a
-sheet whose drawing has moved — `modelPointToSheet` is already the function that
-does it. Neither needs more arithmetic. The schema decisions they were waiting
-on are now made, in `roadmapping/markup-record.md`: one folder per redline,
-positions in plane metres and sizes in paper millimetres, the Excalidraw element
-stored verbatim apart from its position, no automatic committing, and identity
-deferred to the forge with a share-link path for reviewers who have no account
-there.
+**Done — the markup store** (`redline.ts`, `redlineWriter.ts`,
+`npm run check:redline`). A mark drawn over a drawing is written into the
+project repo in plane metres, on its own debounce, and comes back on the same
+part of the building after the drawing is moved or regenerated at another
+scale. Checked by changing the drawing underneath a stored mark rather than by
+round-tripping it, since a round trip only proves the conversion agrees with
+itself. Nothing is committed: `npm run export:redlines -- <board> --dry-run`
+shows what would be written.
 
-Two things that doc turns up which are this codebase's problem rather than the
-schema's. A mark is anchored in its stored form but is an independent element in
-the live scene, so a drawing moved by one person slides out from under another
-person's mark until a reload puts it back — the fix is the same hook as the
-resize snap-back. And `author` cannot be filled in honestly today: the gate is
+Ids are minted as ULIDs in the browser and stamped into `customData`, so they
+survive a regroup and sort by when the remark was made; a group converges on
+its oldest id, which is what turns several strokes into one remark.
+
+**Done — marks are reprojected, not tracked** (`reprojectBoard`,
+`npm run check:markup-store`). A mark's position *and size* on the paper are
+derived from its record whenever the drawing's placement might have changed — on
+a client update, when the layout file changes, and when a page is opened. So a
+drawing dragged across a sheet takes its marks along, and so does one moved by
+Bonsai while the board was closed, or by an undo, or by anything else; a scene
+that has drifted is correct again the moment someone opens it. Dragging one on
+the canvas moves its marks as soon as you let go, without waiting for the sheet
+to be written, because reprojection reads the drawing's rectangle off the canvas
+when the canvas has moved it.
+
+**Done — a markup scales with its drawing, all of it.** Regenerate a view at
+another scale and the marks on it are redrawn at that scale: geometry, stroke
+width and type together. Everything with a size is stored in plane metres; only
+style with no size in it rides along verbatim. The decision went the other way
+first — type specified in paper height is the drafting convention — and watching
+half a markup scale while the other half stood still settled it.
+
+This cost three attempts and a near-miss, all three written up below. The
+removal rule first treated a mark it could not anchor as a mark that had been
+deleted, which left three real records one keystroke from being destroyed. The
+first fix for the drift tracked moves by their delta, which held until the first
+undo. And the undo turned out to corrupt the placement's own baseline as well,
+which made a working reprojection look broken — so `resyncPlacements` heals that
+on page open too.
+
+Still to come: attribution, sheet-anchored marks, the manual commit action, and
+a label typed inside a shape — Excalidraw bound text, which carries `containerId`
+rather than a group id and so is filed as a redline of its own rather than part
+of the shape's. The schema decisions they were waiting on are made, in
+`roadmapping/markup-record.md`: one folder per redline, everything with a size in
+plane metres, the Excalidraw element stored verbatim apart from its size and
+position, no automatic committing, and identity deferred to the forge with a
+share-link path for reviewers who have no account there.
+
+One thing that doc turns up which is this codebase's problem rather than the
+schema's: `author` cannot be filled in honestly today. The gate is
 one shared password and usernames are self-declared presence labels, so every
 mark is a guest's until forge login lands.
 
@@ -1503,6 +1539,498 @@ behaviour, and the probe answers for whoever asks - a collaborator mid-drag, or
 a browser where the correction did not land, still deserves a refusal rather
 than a confident wrong wall. Rotation is still unguarded, and would break the
 mapping the same way.
+
+### A redline has no layout metadata, which is why it needed its own trigger
+
+The markup writer was wired into the layout autosave, which was wrong in a way
+that typechecks, builds and does nothing. `collab.ts` schedules that autosave
+only when an accepted element carries `customData.bonsai.layout`:
+
+```ts
+const touchesLayout = accepted.some((el) => el.customData?.bonsai?.layout);
+```
+
+A mark carries no `bonsai` metadata at all - that is how `pushBoardToLayouts`
+knows to skip it, and the comment above the trigger says so outright. So
+drawing a redline scheduled nothing, and the only way to find out was to read
+the call site rather than the function.
+
+Marks now have their own debounce in `redlineWriter`, triggered on the elements
+the layout trigger deliberately ignores. It flushes the layout write first, for
+the reason the Alt+click probe does: a mark is anchored against the layout
+*file*, so a drawing dragged a second ago has to be where it now is before
+anything is anchored to where it was. The probe answering from a stale rectangle
+is a wrong answer; the writer doing it persists a wrong anchor.
+
+The reverse does not hold. Moving a drawing never dirties a redline - the whole
+point of anchoring in plane metres is that the building did not move - so the
+layout side triggers nothing here.
+
+### Width and height look like style and are not
+
+A mark stores its Excalidraw element verbatim apart from its position - except
+that `width` and `height` are position too, for some elements, and the first
+version of the writer stored them in scene pixels like any other field. A
+freehand stroke survived that, because its extent is implied by its points and
+the stored numbers were merely stale. A rectangle did not: its width *is* its
+geometry, so it would have come back the same size on paper at any scale, which
+is the one thing the format exists to prevent.
+
+`check:redline` could not see it, and the reason is worth remembering. The test
+drew a `line`, which carries `points` and so never reached the branch where
+width and height matter. A check that exercises one representative of a type is
+only as good as the representative. It now covers all three cases, which is
+what the rule turned out to need:
+
+- **points** - line, arrow, freedraw. Extent is implied; width and height are
+  not stored at all and are recomputed on the way back, because a width left
+  over from another scale is worse than no width.
+- **paper** - text. Its box follows from `fontSize` and the string, both of
+  which belong to the page. Text that grew with the building would be
+  unreadable on a site plan.
+- **model** - rectangle, ellipse, diamond, image. Nothing else says how big it
+  is, so the extent converts to plane metres like any other geometry.
+
+**The `paper` case is gone** - see *Everything with a size is geometry* below.
+The reasoning above was sound and the decision was still wrong, which is the
+part worth keeping: it was argued from legibility, and nobody had yet watched
+half a markup scale while the other half did not.
+
+### Excalidraw mints a new group id on every regroup
+
+Which is why a redline's id lives in `customData` on each mark instead of being
+read off `groupIds.at(-1)`. Grouping, ungrouping and regrouping is ordinary
+tidying - and each regroup would hand the redline a new identity, orphaning its
+record and any issue bound to it, for no reason the person would ever connect to
+what they did.
+
+So marks carry their own id, and a group converges on the **oldest** id among
+its members rather than the first selected, so two people grouping the same
+marks in different orders arrive at the same answer. Ungrouping does not split
+a redline: the marks keep the id they agreed on, because splitting a remark is a
+decision and not a side effect of rearranging a selection.
+
+Stamping runs on pointerup rather than mid-gesture. Bumping an element's
+version while Excalidraw is still mutating it invites the same fight the resize
+snap-back had, and a stroke is stamped the moment it is finished anyway - well
+inside the writer's two second debounce.
+
+### A record is stale when its marks are gone, not when a pass declined to write it
+
+The removal rule in `redlineWriter` first read: remove any record on disk that
+this pass did not write. It looks right and it very nearly destroyed three
+records on the first real test.
+
+A mark whose drawing has moved out from under it is *skipped* rather than
+written - it anchors to nothing, so there is nothing to anchor it to. Under the
+first rule that skip was indistinguishable from the mark having been deleted, so
+dragging a drawing across a sheet put every record on that sheet one keystroke
+from deletion: nothing happened at the time, because moving a drawing does not
+trigger a redline write, and then the next stroke anywhere on the board would
+have taken all of them.
+
+The test is now whether the marks are still in the scene, which is the question
+that was always meant. Written and seen are tracked separately, and only *seen*
+decides removal. `check:markup-store` holds the line: it fails against the old
+rule and passes against this one.
+
+The general shape of this mistake is worth remembering, because it will recur
+anywhere a derived store is reconciled against a source: **"I could not produce
+it" and "it is not there" are different answers**, and only the second one
+licenses a delete.
+
+### Derive the position, do not track the move
+
+The record needs nothing when a drawing moves - a redline is anchored in the
+building, so where the drawing sits on the paper does not enter into it. That is
+the whole point of the plane-metre anchor. But the copy of the mark in the
+*scene* is paper coordinates, and a drawing dragged across the sheet leaves its
+marks behind, stranded over blank paper.
+
+The first fix shifted the marks by the same delta the layout write had just
+computed, matching them to drawings by their old rectangles. It passed its
+tests, it worked when a drawing was dragged, and it was the wrong design: it only
+holds if **every** move is caught. One undo later the scene and the records were
+out by exactly one move, with nothing to notice or repair it. The same hole
+swallows a drawing Bonsai moves while the board is closed, a move that arrives
+while no client is open, and any mark that happens to fall outside the old
+rectangle.
+
+So a mark's paper position is **derived**, not maintained. `reprojectBoard`
+recomputes it from the record's plane coordinates against the drawing's current
+placement, and patches anything that disagrees. It runs after a layout write and
+when a page is opened. There is no delta, no event to miss, and a scene that has
+drifted for any reason at all - including reasons not yet invented - is correct
+again the moment someone opens it.
+
+The guard that makes it safe has to separate drift from someone's own edit, and
+the first attempt at it compared the mark's `updated` with the mtime of
+`marks.json`. That is one machine's clock against another's: `updated` comes from
+whichever browser drew the mark. A laptop running a minute fast would have its
+marks look permanently newer than their records and quietly stop being corrected
+at all - a silent, total failure of the feature, on one person's machine, for a
+reason nobody would ever think to look for. It also made the tests flaky, which
+is how it was caught.
+
+The guard is now `drawnOn.at`: where the drawing sat when the marks were last
+written. If the drawing has moved since, the paper coordinates in the scene are
+stale by definition and the record wins; if it has not, any disagreement is
+someone's edit and the scene wins until its write lands. No clocks.
+
+`at` is refreshed by the reprojection as well as by a write, and that matters:
+it means "the placement these paper positions correspond to". Leaving it to the
+writer alone breaks the moment a drawing is moved and then moved *back* - the
+placement would match a stale `at`, the check would conclude the drawing had
+never moved, and the marks would sit stranded wherever the previous reprojection
+put them. That was a real failure, caught by the test for exactly that sequence.
+
+The general lesson, and it is not about redlines: **when one value can be
+computed from another, computing it is a smaller surface than keeping the two in
+step.** A tracker has to be right every time; a derivation only has to be right
+once.
+
+### Inkscape renames every group it saves, and that was a placement's identity
+
+Moving a drawing in Inkscape - which is the intended way to move one, and what
+the write-back is built to mimic - made every mark on the board invisible. They
+were still there and still selectable, which read as a rendering bug and is not.
+
+Inkscape gives every group an `id` of its own the first time it saves a layout:
+`<g data-type="drawing" data-id="6291" ... id="g3">`. Bonsai's groups have none,
+so `parseLayout` had been falling back to `data-id` for the group key. With a
+real `id` present the key changed for every placement on the sheet - and
+`data-id` is no better, because Bonsai reassigns it whenever it regenerates a
+sheet. On the board this was found on the Floor Plan's had already gone from
+6290 to 7374 while its GlobalId never moved.
+
+So a sync saw thirteen new drawings and thirteen that had vanished. It rebuilt
+the page, and the rebuilt placements were stacked on top of everything that was
+already there - the titleblock image alone covers the whole sheet.
+
+Two separate faults, and each is worth fixing on its own:
+
+- **Identity is the GlobalId**, which survives both a regeneration and an
+  Inkscape save, and is the whole reason the format carries it. The group key
+  stays what the write-back addresses a group by, and is refreshed from the file
+  on every sync - it was never fit to be an identity. A titleblock has no
+  GlobalId and there is exactly one per sheet, so it identifies itself by being
+  the titleblock.
+- **A drawing is background and belongs under the marks.** New placements are
+  inserted below the lowest mark rather than on top of the stack, and a page
+  that is already in the bad state is restacked when it is next opened. Proved
+  independent: with identity deliberately broken again, the page still rebuilds
+  but the marks stay visible.
+
+The reason this took so long to see is worth naming. "The marks are invisible
+but selectable" sounds like a rendering problem, so that is where I looked. The
+z-order was in the data all along - every mark at `aT`…`ad`, every drawing at
+`af`…`ar`, all of them above - and one dump of the element indices would have
+said so. **When something is invisible, print the stacking order before
+anything else.**
+
+### An undone note is still a text element, and it was being filed
+
+Undoing a note does not remove it. Excalidraw's undo reverts what was typed and
+leaves the text element live with an empty string; the element itself only goes
+on a second undo. That is Excalidraw's behaviour and arguably fine - but it meant
+every undone note wrote a folder into the project repo holding an invisible,
+zero-size mark, and left it there. Two of them were on the first board this ran
+on, among five real marks: seven records for five remarks.
+
+The visible symptom - "the undo leaves an empty text object" - is cosmetic and
+not ours. The consequence was not. So `isMark` excludes text with nothing in it,
+which also removes any record one already had, because a redline is removed
+exactly when its marks stop being marks. The client declines to mint an id for
+one too, so the churn never starts.
+
+The habit worth keeping: **when a report is about something looking wrong, check
+what it wrote.** The keystroke count was the part that could be seen; the junk in
+the project repo was the part that mattered, and nothing on screen said so.
+
+### An undo can revert the server's own bookkeeping
+
+Reprojection fixed the marks and the undo still looked broken, because the marks
+were not the only thing drifting. `groupTx`/`groupTy` - the layout transform a
+move is measured against - live in a placement's `customData`, because that is
+the only per-placement store there is. Which means they ride along inside a
+scene element that a client can revert.
+
+An undo reverts the position *and* that metadata, so position minus baseline
+comes back to zero and the writer concludes nothing moved. The scene and the
+layout then disagree permanently: the drawing is rendered where the scene says
+and its marks where the layout file says, 160 mm apart on the board this was
+found on. Reloading does not help, because the server is the confused party -
+which is what made it look like reprojection had failed when reprojection was
+working perfectly, against a placement that was lying to it.
+
+**There are three places a placement can change, and marks have to be put back
+at every one of them.** Missing one is invisible until someone uses that path:
+reprojection was wired to a layout write and to opening a page, and a drawing
+moved in Inkscape with the board open left its marks standing, because the
+watcher is a third door. It is now wired at the watcher's broadcast in
+`index.ts`, which is above both modules and so needs no import cycle. If a
+fourth way to move a placement is ever added, it needs the same line.
+
+Two of those entry points also resolve a stale baseline, in opposite directions,
+and that is the design: **whoever just spoke is the authority.** A client
+sending a placement is saying *put it here*; a layout file changing is saying
+*it is here*.
+
+- `rebaseFromLayout`, on an update from a client, keeps the position it sent and
+  refreshes the baseline from the file - so the difference becomes the real move
+  it is and the next write puts it in the layout. That is what makes undo work
+  rather than silently do nothing. It touches only the groups that client
+  actually sent, which is what stops it writing a drawing Bonsai had just
+  reflowed back to where it used to be.
+- `resyncPlacements`, on page open, does the reverse: an element that claims not
+  to have moved and yet does not sit where the layout puts it is wrong, and the
+  file wins. This is the backstop for a baseline left stale by anything at all.
+
+A genuine un-written move has a non-zero position-minus-baseline, so neither of
+them ever snaps back a real drag - that distinction is the whole check.
+
+The lesson is narrower than the one above and worth keeping separate: **do not
+keep server state in a client's undo stack.** Anything a client can revert will
+eventually be reverted, at the worst moment, and the revert will look like a bug
+somewhere else entirely. This one took three rounds to find because each round
+fixed something real and the symptom never changed.
+
+### A rescale is a change of size, and the trigger was watching position
+
+Marks follow a drawing that is *redrawn at a different scale* as well as one that
+is moved, and they do it for free: a mark is stored in the view plane's own
+metres, and the plane is the camera placement, which does not change when the
+scale does. `check:redline` has proved that arithmetic since the first week - the
+same point of the building, at half the paper size.
+
+What was not free was anything *asking*. Reprojection runs only when the drawing
+is judged to have changed, and that judgement was `drawnOn.at`: the placement's
+corner. A rescale changes a drawing's size and only incidentally its position.
+In practice Bonsai re-centres a resized image, so the corner does move and the
+marks did follow - but **nearly always is not a guarantee**, and the failure it
+leaves is the quiet kind: right place, wrong size. The guard now compares
+`drawnOn.scale` with the drawing's `data-scale` as well. The same reasoning
+applies one level down, where a mark was called settled if its origin had not
+moved; a mark sitting on the fixed corner would have passed that test at twice
+the size it should be, so size is compared there too.
+
+Writing the test taught its own lesson. The first version halved `ifc:matrix3`
+and nothing else, and the mark did not change size at all - correctly, because
+that is not a rescale. **A drawing redrawn at half scale halves two things
+together:** the matrix that maps the model onto the paper and the SVG's viewBox.
+Halve only the matrix and the sheet stretches the content straight back to its
+old size; the two cancel and the test proves nothing while appearing to fail.
+
+The third thing a reader expects in that list - the rectangle the sheet gives
+the drawing - is the trap, and the next section is about it. Halving it by hand
+in the test is what hid a real bug for an afternoon.
+
+And a smaller trap in the same half hour: `ifc:matrix3` is written as nested
+lists, `[[a,b,tx],[c,d,ty],[0,0,1]]`, not as nine bare numbers like `ifc:plane`
+is parsed into. Splitting it on whitespace and commas yields `[[10.4` and a
+matrix of `NaN`, and `readDrawingView` answers `null` for a file it had read a
+moment earlier. A null from a parser that worked a second ago means the file
+changed, not the parser.
+
+### Two answers to how big a drawing is, and only the canvas was using the right one
+
+The scale guard above was correct and the marks still did not scale, and the
+reason is the oldest kind of bug there is: two code paths asking the same
+question of different sources.
+
+A drawing regenerated at another scale **keeps its old rectangle in the layout**
+until Bonsai reflows the sheet - `update_sheet_drawing_sizes`, which only
+`bim.open_layout` and `bim.create_sheets` call, so neither regenerating a drawing
+nor saving the IFC updates it. SketchSpace has known this since the canvas
+existed: `layoutSync` overrode the layout's box with the drawing's own declared
+size, moved the view-title to follow the new bottom edge, and left the layout
+file alone so Bonsai's eventual reflow would agree with it.
+
+The redline store and the Alt+click probe did not know it. Both read
+`parseLayout(...).placements` raw. So after a rescale the new half-size viewBox
+was mapped onto the old full-size rectangle - a two-times stretch - and the two
+halvings cancelled *exactly*. Marks came back at the very paper positions they
+already occupied, while the drawing beneath them visibly halved. There is no
+symptom that looks more like reprojection never running, and reprojection was
+running perfectly, against a rectangle nothing else on the server believed in.
+
+**When a value has an override, the override belongs below every caller, not
+beside one of them.** `resizeToDrawings` now lives in `drawingSizes.ts` with the
+cache it depends on, and `placementsAsDrawn` is the only way anything gets a
+sheet's placements for conversion - canvas, store, probe and `check:viewpoint`
+alike. The comment on it says so, because the next thing that needs placements
+will be written by someone who has not read this.
+
+Two smaller things fell out of it:
+
+- Bonsai's reflow writes the rectangle to **two decimals**, so a drawing
+  declaring 70.2736 mm gets a box of 70.27. That is a stretch of one part in
+  twenty thousand, three microns on the paper, and `drawingDeltas` has always
+  ignored anything under 0.01 mm for exactly that reason. `check:viewpoint`
+  had not, and started failing the moment a sheet was reflowed - testing float
+  noise rather than the design. The threshold is now one exported constant that
+  both the code and the check read.
+- The test that was supposed to catch all this halved the layout rectangle by
+  hand, in the name of simulating a regeneration faithfully. It was simulating
+  a regeneration *plus a reflow Bonsai had not done*, which is the one state the
+  bug could not occur in. **A fixture that does the system's work for it proves
+  the system can be right, not that it is.** It now leaves the rectangle stale,
+  and a second check follows the reflow afterwards and asserts nothing moves.
+
+### Everything with a size is geometry
+
+Stroke width and font size used to be kept verbatim in pixels, on the argument
+that they belong to the page: type specified in paper millimetres is how
+drafting has always worked, and Bonsai's own annotation text stays the same
+height whatever scale a view is drawn at. The reasoning was fine. It was also
+decided at a desk rather than in front of a sheet.
+
+In front of a sheet, a cloud that halves beside a note that does not is simply
+wrong - the markup is one drawn thing, and half of it rescaling changes the
+composition every time a view is reissued. So **a markup is a drawing on the
+building, and everything in it scales**: position, extent, stroke width, type.
+Only style with no size in it - colour, fill, roughness, font family, opacity -
+still rides along verbatim.
+
+The cost is accepted, not avoided: a note drawn on a detail at 3"=1'-0" and
+reissued at 1/4" comes back a twelfth of its size, and unreadable. That is the
+trade, and a clamp to some legible minimum would only mean a note whose
+relationship to its cloud silently changes at one particular scale, which is the
+original problem wearing a disguise.
+
+Mechanically, the factor is **measured through the mapping, not read off
+`ifc:matrix3`** - the square root of the Jacobian's determinant, which is the
+conventional scalar for a stroke under an affine map and the only single number
+that can be right for a stretched one. Reading the matrix would have missed the
+rectangle the sheet gives the drawing, which is a second independent factor, and
+missing it is the bug in the section above.
+
+Two things that had to be true together: a text box and the type inside it scale
+by the *same* factor, or the string no longer fits the box it is drawn in, which
+is a more visible wrong than either alone. `extentOf` therefore lost its `paper`
+case entirely - text is sized like a rectangle now - and `check:redline` asserts
+the two ratios are equal rather than merely both halved.
+
+Records written before this have no `stroke` or `font` field and still carry the
+pixel values in `element`, which are used as-is. So the first rescale after the
+change leaves old marks' pen weights at their old paper size, and every rescale
+after that scales them. Not worth a migration: the alternative is guessing what
+scale a record was drawn at from a string like `1/4"=1'-0"`.
+
+### The scene was right and the store was a version behind
+
+All of the above was in place and text still did not scale, which took a third
+look at the files to explain. `reprojectBoard` rewrites a record **in place**:
+new bookkeeping, *the same marks it read off disk*. That is deliberate - a
+reprojection is not an edit and must not re-derive geometry from a canvas it has
+just moved. But it means nothing about a mark's own stored fields can change on
+that path, and `pushBoardToRedlines`, which is the only thing that re-derives a
+mark from the scene, ran only on a client edit.
+
+So a sheet rescaled in Bonsai, with nobody touching a mark, left every record
+holding the font size and stroke width it was first written with - while the
+canvas had been reprojected perfectly. The tell was in the files: `units.size`
+read `plane-metres`, which only the new code writes, beside marks with
+`fontSize` still in `element`, which only the old code leaves. **A record
+half-written by two versions means something rewrote the wrapper without
+rebuilding the contents.**
+
+The Bonsai-side paths - the layout watcher and opening a page - now schedule a
+redline write after they reproject. Opening a page is also what brings an old
+record up to date, since it is the one path that runs without anybody editing
+anything.
+
+Two smaller things the same read turned up:
+
+- `drawnOn.scale` was refreshed by a write but not by a reprojection, while
+  `drawnOn.at` was refreshed by both. So after a rescale the record disagreed
+  with the drawing's `data-scale` for ever, and every later pass concluded the
+  placement had changed again. Harmless, being idempotent, and wrong in the way
+  that eventually costs an afternoon. **If two fields are compared together,
+  they are refreshed together.**
+- The end-to-end check went through `markFromElement` directly, so it proved the
+  conversion and not the store. It now files a note through
+  `pushBoardToRedlines` and reads the record back off disk, which is the only
+  version of the test that could have failed.
+
+### A record can be self-consistent and wrong, and then nothing will fix it
+
+Scaling down worked; scaling up left the marks small. An asymmetry like that is
+never arithmetic - the only difference between the two directions is the sign -
+so it was a question of *when* something ran, and the files said which.
+
+`pushBoardToRedlines` re-derives every mark from the scene and believes what it
+finds. Run it against a scene that has not been reprojected yet and it writes
+the stale geometry into the record as though a person had drawn it that way.
+The record is then **self-consistent at the wrong size**: `drawnOn` matches the
+drawing, so reprojection sees nothing to do, and nothing corrects it ever again.
+On the sheet this was found on, every record read `scale: "1/4\"=1'-0\""`
+against a drawing at 1/4" with marks a quarter of the size they should be - a
+state no later pass can distinguish from someone having drawn small marks on
+purpose.
+
+The window was mine, added the same afternoon. `scheduleRedlineAutosave`
+reprojected only `if (flushLayoutAutosave(boardId))`, on the reasoning that a
+layout write is the only thing that moves a drawing under its marks. It is not:
+a drawing regenerated in Bonsai moves and resizes under them with no layout
+write at all. And wiring the Bonsai-side paths to schedule a write - the fix for
+the previous section - is what gave that reasoning something to be wrong about.
+
+**Where getting an order wrong is unrecoverable, make it one function.** There
+is now a single `writeBoardRedlines`, which reprojects and then writes, and
+every caller uses it: the autosave, the shutdown flush, the checks. A rule that
+has to be remembered at four call sites is a rule that will be forgotten at one,
+and the cost here is not a bad frame - it is a record that is quietly wrong for
+ever.
+
+The check that covers it leaves the scene deliberately uncorrected, asks for the
+whole write in one call, and asserts both that the canvas comes back right and
+that the record's stored size is untouched. Reverting the fix makes it fail with
+exactly the symptom that was reported: type stuck at its old pixel size.
+
+### Display follows the screen, the store follows the file
+
+Marks arrived about two seconds after a drawing was let go of, and the reason
+was structural rather than slow: reprojection ran *inside the layout write's
+callback*. A mark is anchored against the layout file, so until the file was
+written there was nothing new to anchor to - and the layout write is debounced
+two seconds past the last update of a drag.
+
+The fix is to notice that two different questions were being answered from one
+source. **Where a mark belongs on the building** is the record's to answer, and
+nothing about that is urgent. **Where the drawing it sits on is on the paper
+right now** is the canvas's to answer, because the canvas is where it is drawn.
+Reprojection now reads the placement rectangle off the scene, so it needs
+nothing on disk to have changed and runs on the client update itself. The write
+still happens on its own debounce and still measures the record against the
+file, flushing the layout first so the two agree. No extra file writes, and the
+marks move with the drawing.
+
+Two corrections were needed before it was right, both the same shape - the
+canvas is not a faithful copy of the file:
+
+- **Size must still come from the drawing.** The canvas's rectangle lags a
+  regenerated drawing by however long it takes something to resize it, and
+  mapping a new half-size viewBox onto the old full-size rectangle cancels the
+  rescale exactly. Taking width and height from the canvas reintroduced,
+  immediately and in full, the bug two sections above. Only x and y are taken.
+- **And only when they differ.** A canvas rectangle is millimetres that have
+  been through pixels, so preferring it unconditionally put a few thousandths
+  of a pixel of drift into every single reprojection to no purpose. It is used
+  only when it disagrees with the file by more than `PLACEMENT_EPSILON`, which
+  is exactly the case where the canvas knows something the file does not.
+
+### Reading a projection is a file open, and the same ones get opened over and over
+
+`readDrawingView` parses a dozen numbers off the front of a file that is usually
+hundreds of kilobytes, and it is asked the same question repeatedly: once per
+mark on every autosave, once per Alt+click, once per placement while looking for
+the drawing under a point. It now caches by mtime and size, the way
+`parseLayout` and `modelContains` already do, because on a Dropbox path the open
+is what costs - this codebase measured 135 ms cold - and not the parsing.
+
+Null results are cached too. A titleblock is asked about exactly as often as a
+drawing and is never going to become one.
 
 ### Git as the issuance log
 

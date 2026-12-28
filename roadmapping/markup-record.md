@@ -87,7 +87,8 @@ stroke's four hundred points. `redline.json` stays small and legible;
 
   "drawnOn": {
     "layout": "SketchSpace/layouts/A01 - this and that.svg",
-    "scale": "1/4\"=1'-0\""
+    "scale": "1/4\"=1'-0\"",
+    "at": [66.6, 240.0]
   }
 }
 ```
@@ -134,25 +135,42 @@ ifcurl's visual diff can then show what changed between then and now.
 looking at and at what scale, which matters when a redline turns out to be
 wrong and someone needs to know what was on screen.
 
+Its one load-bearing field is **`at`**: where the drawing sat on the sheet, in
+millimetres, when these marks were last written. A mark's position on the paper
+is derived from the plane coordinates above, and `at` is what says whether the
+copy currently in the canvas was derived against *this* placement or an older
+one. The alternative — comparing when a mark was edited against when the record
+was written — means comparing one machine's clock with another's, which no
+amount of care makes reliable: a laptop running a minute fast would have its
+marks look permanently newer than their records and silently stop being
+corrected. The sheet can answer what two clocks cannot.
+
+**`scale`** is load-bearing for the same reason, in the other dimension. A
+drawing regenerated at a new scale changes size, and only incidentally its
+position; Bonsai re-centres a resized image so in practice the corner moves too,
+but that is a convention, not a rule. Comparing the recorded scale against the
+drawing's `data-scale` means a rescale is noticed as a rescale, and the marks
+are redrawn at the right size rather than merely the right place.
+
 ## marks.json
 
 ```json
 {
   "schema": "sketchspace.marks/1",
   "redline": "01JGQ8F3K2ZB7X9W4NRYT6VHMC",
-  "units": { "position": "plane-metres", "size": "paper-millimetres" },
+  "units": { "position": "plane-metres", "size": "plane-metres" },
   "marks": [
     {
       "id": "qW3r5T7y9U1i3O5p7A9s",
       "kind": "model",
       "at": [1.330600, 4.736600],
       "points": [[0, 0], [1.440000, 0], [1.440000, -1.440000], [0, -1.440000], [0, 0]],
+      "stroke": 0.006350,
       "element": {
         "type": "line",
         "strokeColor": "#e03131",
         "backgroundColor": "transparent",
         "fillStyle": "solid",
-        "strokeWidth": 0.5,
         "strokeStyle": "solid",
         "roughness": 1,
         "roundness": { "type": 2 },
@@ -164,10 +182,11 @@ wrong and someone needs to know what was on screen.
       "id": "zX8c6V4b2N0m8Q6w4E2r",
       "kind": "model",
       "at": [2.850000, 4.900000],
+      "size": [0.279400, -0.050800],
+      "font": 0.044450,
       "element": {
         "type": "text",
         "text": "30\" clear min.",
-        "fontSize": 3.5,
         "fontFamily": 1,
         "strokeColor": "#e03131",
         "textAlign": "left",
@@ -180,21 +199,41 @@ wrong and someone needs to know what was on screen.
 ```
 
 **The one rule that makes this work:** a mark stores the Excalidraw element
-verbatim *except for its position*, which is the one thing that cannot be
-verbatim. Scene pixels are sheet-relative, and the entire point of anchoring is
-that the mark moves when the drawing does — so `at` and `points` live in the
-anchor's frame and the element's `x`, `y` and `points` are derived on load from
-the drawing's current placement. Everything else — `roughness`, `fontSize`,
-`text`, `roundness`, freehand `pressures`, arrow bindings — rides along
+verbatim *except for anything with a size in it*, which is the part that cannot
+be verbatim. Scene pixels are sheet-relative, and the entire point of anchoring
+is that the mark moves when the drawing does — so `at`, `points`, `size`,
+`stroke` and `font` live in the anchor's frame, and the element's `x`, `y`,
+`points`, `width`, `height`, `strokeWidth` and `fontSize` are derived on load
+from the drawing's current placement. Everything else — `roughness`, `text`,
+`fontFamily`, `roundness`, freehand `pressures`, arrow bindings — rides along
 untouched, so reopening a redline is lossless and editing it is not
 destructive.
 
-**Positions are plane metres; sizes are paper millimetres.** A redline's
-geometry belongs to the building, so it scales with the drawing; its stroke
-width and text size belong to the page, so they do not. Regenerate a drawing at
-another scale and the cloud still surrounds the right closet while the note
-beside it is still legible. Positions are rounded to six decimals — a micron,
-far below anything meaningful — so that float noise never shows up in a diff.
+**Everything is plane metres, positions and sizes alike.** A markup is a drawing
+on the building: it scales with the drawing, all of it, stroke width and type
+included. Regenerate a view at another scale and the cloud still surrounds the
+right closet, drawn with the same pen, labelled in the same type — all three a
+matching fraction of their old size on the page. The first version of this kept
+stroke width and text size in paper millimetres, on the drafting convention that
+type is specified in paper height; that is a fine convention and it made half a
+markup scale while the other half stood still. A note on a detail reissued at
+1/4" is now unreadably small, which is the accepted cost.
+
+A text box and the type inside it are scaled by the same factor, necessarily:
+a box sized for 20 px type around 10 px type is a more visible wrong than either
+alone. The factor itself is measured through the full paper mapping rather than
+read off `ifc:matrix3` — the root of the Jacobian's determinant — because the
+rectangle the sheet gives a drawing is a second, independent factor, and only
+the product of the two is what anybody sees.
+
+Positions and sizes are rounded to six decimals — a micron, far below anything
+meaningful — so that float noise never shows up in a diff.
+
+`stroke` and `font` are absent on records written before sizes scaled, and
+absent when the placement is too degenerate for a metre to have a length on the
+paper. In both cases the verbatim pixel value is still in `element` and is used,
+so an old record is read correctly and gains the fields the next time it is
+written.
 
 **Why plane metres rather than world metres.** A mark has no natural depth, and
 storing three coordinates invites a false precision about where in space a 2D

@@ -60,6 +60,9 @@ image takes real environment variables and ignores `.env`.
 | `npm run smoke`        | End-to-end collaboration suite against a running server.           |
 | `npm run check:viewpoint` | Checks a sheet's coordinates against the model. Needs no server. |
 | `npm run check:pick`   | Checks the hit test on geometry real drawings do not cover.        |
+| `npm run check:redline` | Checks that a mark stays put when its drawing moves or is redrawn. |
+| `npm run check:markup-store` | Checks that a record is only ever removed when its marks are. |
+| `npm run export:redlines` | Writes a board's redlines to its project; `--dry-run` previews. |
 
 After changing **server** code you must `npm run build` before `npm start`.
 After changing **client** code, rebuild and hard-reload the browser
@@ -661,6 +664,121 @@ held. Alt on a drawing Bonsai placed asks what is there; Alt anywhere else, over
 a redline or blank canvas, is left alone, so Alt+drag still duplicates your own
 marks. A sheet drawing is not something to duplicate by hand anyway: Bonsai
 places it.
+
+### Redlines, written beside the model
+
+A mark drawn over a drawing is written into the project repo as a **redline**,
+beside the layouts and the drawings it annotates:
+
+```
+<project>/SketchSpace/
+  layouts/     A01 - this and that.svg
+  drawings/    Floor Plan.svg
+  redlines/
+    01JGQ8F3K2ZB7X9W4NRYT6VHMC/
+      redline.json     intent, anchor, viewpoint, status
+      marks.json       the marks themselves
+```
+
+Positions are stored in **metres on the drawing's plane**, not in pixels or
+paper millimetres — so a mark is anchored by its coordinate system rather than
+by follow logic. Move the drawing on the sheet and the mark moves with it;
+regenerate the drawing at a different scale and the mark still surrounds the
+same part of the building, at the same size on the building, half the size on
+the page.
+
+**A markup is a drawing on the building, so everything in it with a size
+scales** — position, extent, stroke width and text size alike. A cloud that
+halves beside a note that does not is one drawn thing coming apart, which is
+what settled this. The cost is that a note drawn on a detail at 3"=1'-0" and
+reissued at 1/4" comes back a twelfth of the size and unreadable; that is the
+trade. Only style with no size in it — colour, fill, roughness, font family,
+opacity — is kept verbatim.
+
+Each mark keeps its Excalidraw element verbatim apart from its size and
+position, which are the things that cannot be verbatim. So reopening a redline
+is lossless. For a rectangle or an ellipse, width and height *are* the geometry;
+for a stroke they are implied by its points and recomputed; for text the box and
+the type scale by the same factor, so the string still fits the box it is drawn
+in.
+
+**A redline is a group of marks, not a stroke.** Draw a cloud, a leader and a
+note, select them and group them (<kbd>Ctrl</kbd>+<kbd>G</kbd>), and they
+become one remark in one folder — the whole group gets the oldest id among
+them, so the result does not depend on what you clicked first. Marks left
+ungrouped are a redline of one each. Ungrouping deliberately does *not* split a
+redline: splitting a remark in two should be a decision, not a side effect of
+tidying a selection.
+
+The id lives on each mark rather than being read off Excalidraw's group id,
+because Excalidraw mints a fresh group id every time something is ungrouped and
+regrouped, which would otherwise orphan the record — and any issue bound to it —
+whenever someone rearranged a selection.
+
+**Move a drawing and its marks go with it.** On the paper, that is: the record
+never changes, because it says where the remark is in the *building* and that is
+not affected by where the drawing sits on a sheet. What moves is the drawing and
+the marks on top of it, together, so what you see keeps matching what is stored.
+
+That happens as soon as you let go, not when the sheet is next written — marks
+are put back against where the *canvas* has the drawing, so nothing has to reach
+disk first. The sheet is still written on its own two-second debounce, and the
+records are still measured against the file.
+
+Where a mark sits on the paper is worked out from its record, not remembered
+separately — so this holds however the drawing moved. Drag it, undo the drag,
+move it in Bonsai while nobody has the board open, re-scale or re-crop it: the
+marks are put where they belong after the sheet is written, and again whenever
+the page is opened. The one thing that is never overruled is a mark you are
+working on right now; an edit newer than its record stands, and the record
+follows it a couple of seconds later.
+
+**Regenerate a drawing at another scale and its marks are redrawn at that
+scale too** — around the same part of the building, at the matching size on the
+page, with the pen weights and type to match. A change of scale counts as a
+change to the drawing in its own right, so this holds even in the rare case
+where the drawing's corner lands back where it was.
+
+That works before Bonsai has reflowed the sheet, which matters because
+regenerating a drawing does not reflow it: the layout keeps the drawing's old
+rectangle until **Open Sheet Layout** or **Create Sheets** is run. Everything
+here reads the drawing's own declared size instead, so a rescale takes effect
+immediately and Bonsai's eventual reflow then agrees with it and changes
+nothing.
+
+Marks written before stroke width and text size scaled keep their old pen
+weight and type size until their record is next written from the canvas, which
+happens a couple of seconds after the sheet changes or the page is opened. From
+then on they scale like anything else.
+
+Opening a sheet also checks the drawings themselves against the layout file and
+puts back any that disagree — so if a drawing ever ends up somewhere the sheet
+does not place it, or ends up stacked over the marks on it, reopening the page
+is the cure.
+
+**Editing a layout in Inkscape is fine.** Drag a drawing's group, save, and
+SketchSpace picks the move up with its marks. Inkscape renames every group it
+saves and Bonsai renumbers them when it regenerates a sheet, so a placement is
+identified by its IFC GlobalId rather than by any of that.
+
+A record is removed only when its marks are deleted. Not when SketchSpace
+cannot work out what a mark refers to — a drawing taken off the sheet leaves its
+marks floating, and those keep their records until someone deletes them.
+
+A note with nothing typed in it is not filed at all, and emptying one takes its
+record away. Undoing a note leaves the empty text box behind on the canvas —
+that is Excalidraw's doing, and a second <kbd>Ctrl</kbd>+<kbd>Z</kbd> removes it
+— but nothing is written for it either way.
+
+Writes happen on a two-second debounce, from the server, after flushing any
+pending layout write — a mark has to be anchored against where its drawing *is*,
+not where it was a second ago. **Nothing is committed.** The files are kept
+current and capturing a moment in git is yours to do, which is also why
+`npm run export:redlines -- <boardId> --dry-run` exists: it shows what would be
+written without writing it.
+
+The format and the reasoning behind every choice in it are in
+[roadmapping/markup-record.md](roadmapping/markup-record.md).
 
 ### Deleting a drawing from a sheet
 

@@ -23,8 +23,9 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
-import { MM_TO_PX } from "./bonsaiLayout.js";
+import { MM_TO_PX, parseLayout } from "./bonsaiLayout.js";
 import { listPages } from "./db.js";
+import { indexBetween } from "./fracIndex.js";
 import { noteSelfWrite } from "./layoutWatcher.js";
 import { applyUpdate, getElements } from "./store.js";
 import { escapeRegExp, setAttr } from "./svgText.js";
@@ -341,6 +342,248 @@ export const pushBoardToLayouts = (
 };
 
 
+/* ---------------------------- healing a baseline -------------------------- */
+
+/**
+ * Put back a placement whose baseline has gone stale.
+ *
+ * `groupTx`/`groupTy` are the server's bookkeeping - the layout's transform as
+ * it stood when the element was last refreshed - and a move is measured against
+ * them. They live in `customData` because that is the only per-placement store
+ * there is, which means they ride along in a scene element a client can revert.
+ * An undo does exactly that: it restores the position *and* the metadata the
+ * server had rewritten underneath it, leaving a pair that is self-consistent
+ * and wrong. Position minus baseline then comes to zero, so the writer sees no
+ * move, and the scene and the layout disagree permanently - the drawing is
+ * rendered where the scene says and its marks where the file says, 160 mm
+ * apart, and reloading changes nothing because the server is the one that is
+ * confused.
+ *
+ * So: when an element claims not to have moved and yet does not sit where the
+ * layout puts it, its claim is false. The file wins - it is the project's
+ * record of where the drawing is - and the metadata is refreshed from it.
+ *
+ * A genuine un-written move is *not* touched, because that is the case where
+ * position minus baseline is non-zero. That distinction is the whole point of
+ * the check: it heals the corrupt state without ever reverting a real drag.
+ *
+ * @param write when false, computes the patches without applying them.
+ * @param onlyPageId limit to one page, for opening a sheet on a large board.
+ */
+export const resyncPlacements = (
+  boardId: string,
+  write: boolean,
+  onlyPageId?: string,
+): { pageId: string; elements: SyncElement[] }[] => {
+  const out: { pageId: string; elements: SyncElement[] }[] = [];
+
+  for (const page of listPages(boardId)) {
+    if (onlyPageId && page.id !== onlyPageId) {
+      continue;
+    }
+    const elements = getElements(page.id) as unknown as (SceneElement & {
+      id: string;
+      versionNonce?: number;
+    })[];
+
+    const layoutPath = elements.find((el) => el.customData?.bonsai?.layout)?.customData?.bonsai
+      ?.layout;
+    if (!layoutPath || !existsSync(layoutPath)) {
+      continue;
+    }
+
+    let placements;
+    try {
+      placements = parseLayout(layoutPath).placements;
+    } catch {
+      continue;
+    }
+
+    const patched = new Map<string, SyncElement>();
+    const patch = (el: SceneElement & { id: string }, fields: Record<string, unknown>) => {
+      const base = (patched.get(el.id) ?? el) as unknown as Record<string, unknown>;
+      patched.set(el.id, {
+        ...base,
+        ...fields,
+        version: (base.version as number) + 1,
+        versionNonce: Math.floor(Math.random() * 2 ** 31),
+      } as unknown as SyncElement);
+    };
+
+    // Marks must sit above the drawings they are marks on. A placement that has
+    // been re-imported - which happened to every placement on a sheet saved in
+    // Inkscape, before identity moved to the GlobalId - lands on top and hides
+    // them: the titleblock alone covers the whole sheet, so the marks are still
+    // there, still selectable, and completely invisible. Put the drawings back
+    // underneath, in the order they already had.
+    const ownPlacements = elements
+      .filter((el) => !el.isDeleted && el.customData?.bonsai?.layout === layoutPath)
+      .filter((el): el is typeof el & { index: string } => typeof (el as { index?: unknown }).index === "string")
+      .sort((a, b) => (a.index < b.index ? -1 : 1));
+    let markFloor: string | null = null;
+    for (const el of elements) {
+      const index = (el as { index?: unknown }).index;
+      if (!el.isDeleted && !el.customData?.bonsai && typeof index === "string") {
+        if (markFloor === null || index < markFloor) {
+          markFloor = index;
+        }
+      }
+    }
+    if (markFloor !== null && ownPlacements.some((el) => el.index > markFloor!)) {
+      let below: string | null = null;
+      for (const el of ownPlacements) {
+        below = indexBetween(below, markFloor);
+        patch(el, { index: below });
+      }
+    }
+
+    for (const el of elements) {
+      const b = el.customData?.bonsai;
+      if (el.isDeleted || !b?.groupKey || b.layout !== layoutPath) {
+        continue;
+      }
+      const p = placements.find(
+        (q) => q.groupKey === b.groupKey && q.role === (b.role ?? "content"),
+      );
+      if (!p) {
+        continue;
+      }
+
+      // What the element's own bookkeeping says its position should be.
+      const claimedX = (b.groupTx ?? 0) + (b.imgX ?? 0);
+      const claimedY = (b.groupTy ?? 0) + (b.imgY ?? 0);
+      const sceneX = el.x / MM_TO_PX;
+      const sceneY = el.y / MM_TO_PX;
+      const settled =
+        Math.abs(sceneX - claimedX) < EPSILON && Math.abs(sceneY - claimedY) < EPSILON;
+      if (!settled) {
+        continue; // a move waiting to be written; leave it to the writer
+      }
+      if (Math.abs(sceneX - p.x) < EPSILON && Math.abs(sceneY - p.y) < EPSILON) {
+        continue; // settled and correct
+      }
+
+      patch(el, {
+        x: Math.round(p.x * MM_TO_PX * 100) / 100,
+        y: Math.round(p.y * MM_TO_PX * 100) / 100,
+        customData: {
+          ...el.customData,
+          bonsai: { ...b, imgX: p.imgX, imgY: p.imgY, groupTx: p.groupTx, groupTy: p.groupTy },
+        },
+      });
+    }
+
+    const patches = [...patched.values()];
+    if (patches.length === 0) {
+      continue;
+    }
+    if (write) {
+      const accepted = applyUpdate(page.id, patches);
+      if (accepted.length > 0) {
+        out.push({ pageId: page.id, elements: accepted });
+      }
+    } else {
+      out.push({ pageId: page.id, elements: patches });
+    }
+  }
+
+  return out;
+};
+
+/**
+ * Re-measure a placement a client has just asserted against the layout file.
+ *
+ * The companion to `resyncPlacements`, for the opposite entry point, and the
+ * difference between them is the whole design: **whoever just spoke is the
+ * authority.** A client sending a placement is saying *put it here*; a layout
+ * file changing is saying *it is here*. Both can find a stale baseline, and they
+ * should resolve it in opposite directions.
+ *
+ * This is the client side. An undo reverts a placement's position and the
+ * server's baseline together, so position minus baseline comes to zero and the
+ * move is invisible to the writer. Here we know a client asserted that position
+ * a moment ago, so the position is kept and the *baseline* is refreshed from the
+ * file - which turns the difference into the real move it is, and the next write
+ * puts it in the layout. That is what makes undo work rather than silently doing
+ * nothing.
+ *
+ * Only the groups named in `groupKeys` are touched, which is what keeps this
+ * safe. Scanning the whole page would also re-measure a drawing Bonsai had just
+ * reflowed - whose element is legitimately behind the file until the watcher
+ * catches up - and write its old position back over the reflow. A client only
+ * asserts the placements it actually sent.
+ */
+export const rebaseFromLayout = (
+  boardId: string,
+  pageId: string,
+  groupKeys: ReadonlySet<string>,
+  write = true,
+): { pageId: string; elements: SyncElement[] }[] => {
+  if (groupKeys.size === 0) {
+    return [];
+  }
+  const page = listPages(boardId).find((p) => p.id === pageId);
+  if (!page) {
+    return [];
+  }
+
+  const elements = getElements(pageId) as unknown as (SceneElement & { id: string })[];
+  const layoutPath = elements.find((el) => el.customData?.bonsai?.layout)?.customData?.bonsai
+    ?.layout;
+  if (!layoutPath || !existsSync(layoutPath)) {
+    return [];
+  }
+
+  let placements;
+  try {
+    placements = parseLayout(layoutPath).placements;
+  } catch {
+    return [];
+  }
+
+  const patches: SyncElement[] = [];
+  for (const el of elements) {
+    const b = el.customData?.bonsai;
+    if (el.isDeleted || !b?.groupKey || !groupKeys.has(b.groupKey) || b.layout !== layoutPath) {
+      continue;
+    }
+    const p = placements.find(
+      (q) => q.groupKey === b.groupKey && q.role === (b.role ?? "content"),
+    );
+    if (!p) {
+      continue;
+    }
+
+    // Does the element's own bookkeeping still match the file it was taken
+    // from? If it does, there is nothing stale and a move is measured as usual.
+    if (
+      Math.abs((b.groupTx ?? 0) - p.groupTx) < EPSILON &&
+      Math.abs((b.groupTy ?? 0) - p.groupTy) < EPSILON
+    ) {
+      continue;
+    }
+
+    patches.push({
+      ...el,
+      customData: {
+        ...el.customData,
+        bonsai: { ...b, imgX: p.imgX, imgY: p.imgY, groupTx: p.groupTx, groupTy: p.groupTy },
+      },
+      version: el.version + 1,
+      versionNonce: Math.floor(Math.random() * 2 ** 31),
+    } as unknown as SyncElement);
+  }
+
+  if (patches.length === 0) {
+    return [];
+  }
+  if (!write) {
+    return [{ pageId, elements: patches }];
+  }
+  const accepted = applyUpdate(pageId, patches);
+  return accepted.length > 0 ? [{ pageId, elements: accepted }] : [];
+};
+
 /* ------------------------------- autosave -------------------------------- */
 
 const pending = new Map<string, NodeJS.Timeout>();
@@ -353,7 +596,12 @@ const pending = new Map<string, NodeJS.Timeout>();
  * just made. The write is also surgical - it rewrites only the `<g id>` tags it
  * knows about - so a drawing Bonsai just added is left untouched.
  *
- * Redlines never reach here; they carry no `customData.bonsai`.
+ * Redlines carry no `customData.bonsai`, so drawing a mark never fires this,
+ * and a mark is never written to the layout. Marks do have to *move* when a
+ * drawing moves, but that is not this module's business: their positions are
+ * derived from their records by `reprojectBoard`, which callers run after a
+ * write. See the comment on that function for why it is derived rather than
+ * tracked.
  */
 export const scheduleLayoutAutosave = (
   boardId: string,

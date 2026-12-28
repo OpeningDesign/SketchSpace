@@ -30,6 +30,7 @@ import {
   deleteBoard,
   findFile,
   getBoard,
+  getPage,
   listBoards,
   listPages,
   recordFile,
@@ -52,6 +53,11 @@ import { enableIfcExtraction } from "./ifcValues.js";
 import { findBoardForLayoutsDir } from "./layoutImport.js";
 import { startLayoutWatcher } from "./layoutWatcher.js";
 import { inspectPoint } from "./pointInspect.js";
+import {
+  flushRedlineAutosaves,
+  reprojectBoard,
+  scheduleRedlineAutosave,
+} from "./redlineWriter.js";
 import { flushAll } from "./store.js";
 
 startTimestampingLogs();
@@ -505,6 +511,32 @@ const startBackgroundWork = () => {
   stopLayoutWatcher = startLayoutWatcher(
     (pageId, elements) => {
       io.to(pageRoom(pageId)).emit("scene:patch", { pageId, elements });
+
+      // A drawing that moved in Bonsai or Inkscape takes its marks with it.
+      // Their paper positions are derived from their records, so the records
+      // need nothing - but the scene's copy of them does, and this is the third
+      // entry point where a placement can change. The other two are a client
+      // update and opening a page; missing this one is why a drawing moved in
+      // Inkscape with the board open left its marks behind.
+      if (!elements.some((el) => (el.customData as { bonsai?: unknown } | undefined)?.bonsai)) {
+        return;
+      }
+      const page = getPage(pageId);
+      if (!page) {
+        return;
+      }
+      for (const patched of reprojectBoard(page.boardId, true, pageId)) {
+        io.to(pageRoom(patched.pageId)).emit("scene:patch", patched);
+      }
+      // And re-derive the records from the corrected scene. Reprojection only
+      // rewrites a record's bookkeeping; anything the marks themselves carry in
+      // paper terms - the scale they were drawn at, their stroke width, their
+      // font size - is stale until the store is written from the scene again.
+      scheduleRedlineAutosave(page.boardId, (patched) => {
+        for (const one of patched) {
+          io.to(pageRoom(one.pageId)).emit("scene:patch", one);
+        }
+      });
     },
     // Tabs added, renamed or removed in Bonsai have to reach open tab strips
     // too, not just the scene.
@@ -568,6 +600,7 @@ const shutdown = (signal: string, { restart = false } = {}) => {
   stopBonsaiBridge();
   stopIfcExtraction();
   flushLayoutAutosaves();
+  flushRedlineAutosaves();
   flushAll();
   let exited = false;
   const exit = () => {

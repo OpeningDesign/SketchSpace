@@ -18,8 +18,11 @@
     "smoke": "node scripts/smoke.mjs",
     "check:viewpoint": "node --env-file-if-exists=.env scripts/check-viewpoint.mjs",
     "check:pick": "node scripts/check-pick.mjs",
+    "check:redline": "node scripts/check-redline.mjs",
+    "check:markup-store": "node --env-file-if-exists=.env scripts/check-markup-store.mjs",
     "import:sheets": "node --env-file-if-exists=.env scripts/import-sheets.mjs",
     "export:layout": "node --env-file-if-exists=.env scripts/export-layout.mjs",
+    "export:redlines": "node --env-file-if-exists=.env scripts/export-redlines.mjs",
     "backfill:layout": "node --env-file-if-exists=.env scripts/backfill-layout-meta.mjs",
     "backup": "node --env-file-if-exists=.env scripts/backup.mjs"
   },

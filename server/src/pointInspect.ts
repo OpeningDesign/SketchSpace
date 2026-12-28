@@ -14,7 +14,9 @@
  */
 import { MM_TO_PX, parseLayout, type Placement } from "./bonsaiLayout.js";
 import { listPages } from "./db.js";
+import { placementsAsDrawn } from "./drawingSizes.js";
 import { getElements } from "./store.js";
+import { drawingUnder } from "./redline.js";
 import { readProjectRepo } from "./projectRepo.js";
 import {
   ifcUrlForView,
@@ -122,39 +124,6 @@ const nothing = (x: number, y: number, reason: string): PointAnswer => ({
 });
 
 /**
- * The drawing under a point, and its projection.
- *
- * Reversed, so the topmost placement wins: a sheet paints in document order, and
- * where two drawings overlap the one drawn last is the one being looked at.
- * Placements without a projection - a titleblock, a schedule, a view-title, an
- * SVG drawn by hand - are skipped rather than refused, because a mark there is
- * legitimately sheet-anchored and saying "not a drawing" is the right answer.
- */
-const drawingAt = (
-  placements: readonly Placement[],
-  x: number,
-  y: number,
-): { placed: Placement; view: DrawingView } | null => {
-  for (let i = placements.length - 1; i >= 0; i--) {
-    const placed = placements[i]!;
-    if (
-      placed.kind !== "drawing" ||
-      x < placed.x ||
-      x > placed.x + placed.width ||
-      y < placed.y ||
-      y > placed.y + placed.height
-    ) {
-      continue;
-    }
-    const view = readDrawingView(placed.href);
-    if (view) {
-      return { placed, view };
-    }
-  }
-  return null;
-};
-
-/**
  * Answer for one point on one sheet.
  *
  * The SVG is read and parsed on every call. That is a few hundred kilobytes for
@@ -169,7 +138,7 @@ export const inspectPoint = (
   boardId?: string | null,
 ): PointAnswer => {
   const layout = parseLayout(layoutPath);
-  const found = drawingAt(layout.placements, x, y);
+  const found = drawingUnder(placementsAsDrawn(layout), x, y);
   if (!found) {
     return nothing(x, y, "no drawing is under that point - a mark there belongs to the sheet");
   }

@@ -10,7 +10,12 @@ import {
   touchBoard,
 } from "./db.js";
 import { scheduleSheetRemovals } from "./bonsaiEdit.js";
-import { scheduleLayoutAutosave } from "./layoutWriter.js";
+import {
+  rebaseFromLayout,
+  resyncPlacements,
+  scheduleLayoutAutosave,
+} from "./layoutWriter.js";
+import { reprojectBoard, scheduleRedlineAutosave, touchesRedlines } from "./redlineWriter.js";
 import { addViewer, applyUpdate, getElements, removeViewer } from "./store.js";
 
 import type { Presence, SyncElement } from "./types.js";
@@ -154,6 +159,33 @@ export const registerCollab = (io: Server): void => {
         socket.join(pageRoom(pageId));
         addViewer(pageId);
 
+        // Put the marks where their records say before handing the scene over.
+        // A drawing may have moved since anyone last had this page open - by
+        // Bonsai, or on another board - and the mark positions in the scene are
+        // derived from the records, not stored independently of them.
+        if (presence.boardId) {
+          // Placements first: a mark is reprojected against where the layout
+          // puts its drawing, so a placement that disagrees with the layout has
+          // to be put right before anything is measured from it.
+          //
+          // Anyone already on this page gets the same corrections; this client
+          // has them in the snapshot below.
+          for (const patched of resyncPlacements(presence.boardId, true, pageId)) {
+            socket.to(pageRoom(pageId)).emit("scene:patch", patched);
+          }
+          for (const patched of reprojectBoard(presence.boardId, true, pageId)) {
+            socket.to(pageRoom(pageId)).emit("scene:patch", patched);
+          }
+          // Opening a page is also where a record written by an older version
+          // of the store gets brought up to date, since this is the one path
+          // that runs without anybody editing anything.
+          scheduleRedlineAutosave(presence.boardId, (reprojected) => {
+            for (const one of reprojected) {
+              io.to(pageRoom(one.pageId)).emit("scene:patch", one);
+            }
+          });
+        }
+
         const elements = getElements(pageId);
         ack?.({ pageId, elements });
 
@@ -211,6 +243,35 @@ export const registerCollab = (io: Server): void => {
           );
           if (touchesLayout) {
             const boardId = presence.boardId;
+
+            // An undo reverts a placement's position and the baseline a move is
+            // measured against, together, which hides the move from the writer.
+            // The client has just asserted this position, so refresh the
+            // baseline from the layout and let the difference be written.
+            const asserted = new Set<string>();
+            for (const el of accepted) {
+              const key = (el.customData as { bonsai?: { groupKey?: string } } | undefined)?.bonsai
+                ?.groupKey;
+              if (key) {
+                asserted.add(key);
+              }
+            }
+            for (const patched of rebaseFromLayout(boardId, pageId, asserted)) {
+              socket.to(pageRoom(pageId)).emit("scene:patch", patched);
+            }
+
+            // Marks follow the drawing *now*, not when the layout write
+            // settles. Reprojection reads the canvas's rectangle for a drawing
+            // the canvas has, so it needs nothing on disk to have changed -
+            // which is what used to make this wait out the two-second debounce
+            // and a file write before a mark moved.
+            //
+            // Sent to this client too, not just the others: it moved the
+            // drawing, so it is the one looking at marks in the wrong place.
+            for (const { pageId: at, elements } of reprojectBoard(boardId, true, pageId)) {
+              io.to(pageRoom(at)).emit("scene:patch", { pageId: at, elements });
+            }
+
             // A deleted placement is not a move, and writing the layout cannot
             // express it: the layout is what still places the drawing. Bonsai
             // takes it off the sheet, and that comes back through the watcher.
@@ -221,11 +282,27 @@ export const registerCollab = (io: Server): void => {
               for (const { pageId, elements } of result.refreshed) {
                 io.to(pageRoom(pageId)).emit("scene:patch", { pageId, elements });
               }
+              // The drawings moved, so the marks on them belong somewhere else
+              // on the paper. Their records already say where.
+              for (const { pageId, elements } of reprojectBoard(boardId, true)) {
+                io.to(pageRoom(pageId)).emit("scene:patch", { pageId, elements });
+              }
               io.to(boardRoom(boardId)).emit("layout:pushed", {
                 boardId,
                 total: result.total,
                 at: Date.now(),
               });
+            });
+          }
+
+          // And a mark is an edit to the markup store, on its own debounce.
+          // These are the elements the layout trigger above deliberately
+          // ignores, so without this nothing would ever write them.
+          if (accepted.some((el) => touchesRedlines(el))) {
+            scheduleRedlineAutosave(presence.boardId, (patched) => {
+              for (const { pageId, elements } of patched) {
+                io.to(pageRoom(pageId)).emit("scene:patch", { pageId, elements });
+              }
             });
           }
         }
