@@ -833,6 +833,15 @@ scale changes only the weight of the pen — the same thing that happens on pape
   scale and the head halves on the page exactly as the cloud beside it does. A
   filled head comes back as an outline, because Bonsai's decorators draw lines,
   and a head type this does not know is left off with the shaft still drawn.
+- **A pasted image shows as the picture.** A site photo, a sketch or a
+  screenshot dropped onto a drawing is drawn in the viewport as itself, at its
+  opacity, scaling with the building like any other mark. Blender opens the copy
+  stored beside the record rather than being sent the bytes — the two are on the
+  same machine by construction. An image whose file cannot be read falls back to
+  the outline of the box it occupies, because a remark that shows as an empty
+  box is still a remark. Nothing is added to your `.blend`: the image datablock
+  Blender loads is held only in memory, with no users, so it is dropped on save
+  or reload.
 - **Nothing is written to the IFC**, and no undo step is left in Blender. A
   redline is a remark *about* the model rather than a part of it; turning one
   into an `IfcAnnotation` would be a separate, deliberate act.

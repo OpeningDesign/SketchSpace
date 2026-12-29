@@ -963,12 +963,13 @@ left off with the shaft still drawn. A record written before the length was
 stored falls back to a paper-sized head, the same way one written before pens
 scaled falls back to the element's pixel width.
 
-**Images are stored beside the record, ahead of Bonsai being able to draw them.**
-An image mark already reaches the viewport as a correctly placed empty box, since
-`outlineOf` treats it like a rectangle. Filling it needs a textured quad -
-`gpu.shader.from_builtin("IMAGE")`, a `GPUTexture`, alpha blending - which is new
-drawing machinery rather than more polyline, so unlike arrowheads it costs a
-Bonsai change.
+**Images are drawn as pictures, which did cost a Bonsai change.** Unlike
+arrowheads, filling a box needs new drawing machinery rather than more polyline:
+a `GPUTexture` from the file, the `IMAGE_COLOR` builtin shader - chosen over
+plain `IMAGE` because it multiplies by a colour uniform, which is where the
+reviewer's opacity goes - alpha blending, and two triangles rather than a fan,
+which is deprecated on some backends. An unreadable file falls back to the
+outline of the same quad.
 
 The transport decision came first and is worth the asymmetry: not base64 through
 socket.io, where a site photo is megabytes on a queue meant for small operator
@@ -978,11 +979,50 @@ path has to be one the project repo can offer, which the server's data directory
 is not, hence the copy. Worth doing on its own terms: a record that references
 bytes it does not carry is not a record.
 
-The datablock question is the one to get right next: `bpy.data.images.load()`
-makes an ID that shows in the outliner. Holding it only in a Python dict leaves
-its user count at zero, so Blender drops it on save or reload and the "nothing is
-written to your file" promise holds - but by arrangement, so it belongs in a
-comment rather than in someone's memory.
+The datablock question was the one to get right: `bpy.data.images.load()` makes
+an ID that shows in the outliner. Holding it only in a Python dict leaves its
+user count at zero, so Blender drops it on save or reload and the "nothing is
+written to your file" promise holds - by arrangement, so it is a comment in
+`RedlineImages` rather than in someone's memory. The image has to be *kept*
+rather than released, though: the texture belongs to the image, and freeing the
+one invalidates the other.
+
+**Corner order is the bug that looks like a working feature.** A quad has to
+carry its corners in the canvas's own order - top-left, top-right,
+bottom-right, bottom-left - because the drawing plane's v axis may run either
+way against the sheet's. A renderer that derived its own corners from a
+bounding box would show the picture upside down or mirrored on some drawings and
+correctly on others, which is indistinguishable from a working feature until
+someone opens the wrong drawing. The check asserts the first corner is the
+anchor and the third is diagonally opposite it; counting four corners would have
+passed either way.
+
+**`bpy.data.images.load` succeeds on a file it could not decode.** It returns an
+image of size 0 and logs the reason, and handing that to
+`gpu.texture.from_image` crashes Blender with an access violation - not an
+exception any `except` can catch. Found by feeding it a truncated PNG in a
+headless run, which is exactly the case to expect: a redline image comes from
+outside, and a half-synced or clipped file is ordinary. Guard on `image.size`
+before making a texture. The same call also crashes in `--background`, where the
+gpu module is uninitialised, so `bpy.app.background` is refused up front: a draw
+handler never runs headless, but a script forcing a redraw would have taken
+Blender down.
+
+**A rebuilt `dist/` does nothing for a server already running.** Images did not
+appear in the viewport, and the Blender half was not at fault - it had never
+been sent an image shape. The server process had started at 18:44 and
+`dist/server/redlineWriter.js` was rebuilt at 19:00, so Node was still running
+the module it loaded at startup, from before the copying existed. The tell was
+on disk rather than in the logs: a record with a valid `fileId` and no `images/`
+folder beside it, and *no* warning anywhere, because the code that would have
+warned was not in the process. Compare the process's `CreationDate` with the
+build's mtime before debugging anything else. This is the same shape as
+Bonsai's web server outliving the Blender that started it.
+
+**A push replaces the pictures too.** `RedlineOverlays.replace` lets go of any
+texture no remaining overlay refers to, rather than keeping it for the session:
+a reviewer deleting and repasting images would otherwise accumulate every one of
+them in memory until the file was closed.
 
 Nothing is written to the IFC and no undo step is left: a redline is a remark
 *about* the model, held by whoever is reviewing, and promoting one into an

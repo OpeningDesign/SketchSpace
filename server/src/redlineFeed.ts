@@ -18,7 +18,7 @@ import { parseLayout } from "./bonsaiLayout.js";
 import { listBoards, listPages } from "./db.js";
 import { placementsAsDrawn } from "./drawingSizes.js";
 import { liveSourceForLayout } from "./ifcValues.js";
-import { listRedlines, readRedline } from "./redline.js";
+import { listRedlines, readRedline, redlineImageFor } from "./redline.js";
 import { overlayFromRecord, type RedlineOverlay } from "./redlineProjection.js";
 import { getElements } from "./store.js";
 import { readDrawingView } from "./viewpoint.js";
@@ -124,7 +124,14 @@ const walkBoard = (
       }
       unreadable.delete(placed.href);
 
-      const overlay = overlayFromRecord(view, record.redline, record.marks);
+      // Blender opens the file itself rather than being sent its bytes: a site
+      // photo is megabytes on a queue meant for small operator payloads, and
+      // Bonsai's server binds 127.0.0.1, so the two are on the same machine by
+      // construction. The path is the copy beside the record, which is the only
+      // one the project repo can offer.
+      const overlay = overlayFromRecord(view, record.redline, record.marks, (fileId) =>
+        redlineImageFor(dir, id, fileId),
+      );
       if (!overlay) {
         continue;
       }

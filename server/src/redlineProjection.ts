@@ -47,6 +47,23 @@ export type RedlineShape =
       alpha: number;
     }
   | {
+      kind: "image";
+      /**
+       * The picture's own four corners, in this order: top-left, top-right,
+       * bottom-right, bottom-left - as the *canvas* sees them, which is what
+       * makes the texture come out the right way up.
+       *
+       * The plane's v axis may run either way against the sheet's, so a renderer
+       * that worked out its own corners from a box would have the picture
+       * upside down on half of all drawings. These are built from the element's
+       * own offsets, so the order holds whichever way the plane runs.
+       */
+      corners: [WorldPoint, WorldPoint, WorldPoint, WorldPoint];
+      /** An absolute path to the image stored beside the record. */
+      path: string;
+      alpha: number;
+    }
+  | {
       kind: "text";
       /** The top-left of the text box, the corner Excalidraw positions from. */
       at: WorldPoint;
@@ -386,7 +403,53 @@ export const shapeOf = (view: DrawingView, mark: Mark): RedlineShape | null => {
  * from the canvas for `triangle` and `dot`, and the honest alternative - not
  * drawing the head at all - is worse.
  */
-export const shapesOf = (view: DrawingView, mark: Mark): RedlineShape[] => {
+/**
+ * Where the bytes of an image mark are, given the element's `fileId`.
+ *
+ * Injected rather than looked up here, because this module reads no files: it
+ * is the arithmetic, and `check:redline` exercises it with nothing but a layout.
+ * `null` for an image whose copy is not beside the record - an old record, or an
+ * asset that could not be read - and then the mark falls back to its outline, so
+ * the remark still appears as the box it occupies.
+ */
+export type ImageResolver = (fileId: string) => string | null;
+
+/** The picture of an image mark, or null when there is nothing to draw it with. */
+const imageShapeOf = (
+  view: DrawingView,
+  mark: Mark,
+  resolve: ImageResolver | undefined,
+): RedlineShape | null => {
+  const fileId = mark.element.fileId;
+  if (mark.element.type !== "image" || typeof fileId !== "string" || !resolve || !mark.size) {
+    return null;
+  }
+  const file = resolve(fileId);
+  if (!file) {
+    return null;
+  }
+  const [w, h] = mark.size;
+  const corner = (du: number, dv: number): WorldPoint =>
+    asWorld(view, mark.at[0] + du, mark.at[1] + dv);
+  return {
+    kind: "image",
+    // Canvas order: an element's offsets run from its top-left corner, so these
+    // are the picture's corners whatever the plane does with them.
+    corners: [corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)],
+    path: file,
+    alpha: alphaOf(mark.element),
+  };
+};
+
+export const shapesOf = (
+  view: DrawingView,
+  mark: Mark,
+  resolveImage?: ImageResolver,
+): RedlineShape[] => {
+  const picture = imageShapeOf(view, mark, resolveImage);
+  if (picture) {
+    return [picture];
+  }
   const body = shapeOf(view, mark);
   if (!body) {
     return [];
@@ -425,8 +488,9 @@ export const overlayFromRecord = (
   view: DrawingView,
   redline: Redline,
   marks: Mark[],
+  resolveImage?: ImageResolver,
 ): RedlineOverlay | null => {
-  const shapes = marks.flatMap((mark) => shapesOf(view, mark));
+  const shapes = marks.flatMap((mark) => shapesOf(view, mark, resolveImage));
   if (shapes.length === 0 || !redline.anchor.drawing) {
     return null;
   }

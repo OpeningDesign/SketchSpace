@@ -748,6 +748,55 @@ try {
     boxShape.kind === "polyline" && boxShape.points.length === 4 && boxShape.closed,
     `${boxShape.points.length} points`,
   );
+  /* ------------------------ a picture, not a box ------------------------- */
+
+  // An image mark arrives as its four corners and a path Blender can open. The
+  // corners are in *canvas* order - top-left, top-right, bottom-right,
+  // bottom-left - because the plane's v axis may run either way against the
+  // sheet's, and a renderer deriving its own corners from a box would have the
+  // picture upside down on half of all drawings.
+  const photoMark = markFromElement(view, placed, {
+    ...box,
+    id: "mark0000000000000010",
+    type: "image",
+    fileId: "abc123",
+  });
+  const photoShape = shapesOf(view, photoMark, () => "/somewhere/images/abc123.png")[0];
+  check(
+    "an image projects to a picture, not an outline",
+    photoShape.kind === "image" &&
+      photoShape.corners.length === 4 &&
+      photoShape.path === "/somewhere/images/abc123.png",
+    photoShape.kind,
+  );
+
+  // The first corner is the element's own anchor and the third is diagonally
+  // opposite it. Corners in the wrong order is the failure that looks like a
+  // correctly placed picture that is mirrored or upside down - invisible to a
+  // check that only counts them.
+  const photoAnchor = planePointToModel(view, { u: photoMark.at[0], v: photoMark.at[1] });
+  const photoFar = planePointToModel(view, {
+    u: photoMark.at[0] + photoMark.size[0],
+    v: photoMark.at[1] + photoMark.size[1],
+  });
+  check(
+    "and its corners run from the anchor, diagonally opposite",
+    Math.abs(photoShape.corners[0][0] - photoAnchor.x) < 1e-9 &&
+      Math.abs(photoShape.corners[0][1] - photoAnchor.y) < 1e-9 &&
+      Math.abs(photoShape.corners[2][0] - photoFar.x) < 1e-9 &&
+      Math.abs(photoShape.corners[2][1] - photoFar.y) < 1e-9,
+    "top-left, top-right, bottom-right, bottom-left - the canvas's order",
+  );
+
+  // Without the bytes there is nothing to draw, and an outline where the
+  // picture goes still says a remark is there.
+  const noBytes = shapesOf(view, photoMark, () => null)[0];
+  check(
+    "an image with no stored copy falls back to its outline",
+    noBytes.kind === "polyline" && noBytes.points.length === 4 && noBytes.closed,
+    "the box it occupies beats nothing at all",
+  );
+
   const ellipseShape = shapeOf(view, markFromElement(view, placed, { ...box, id: "mark0000000000000004", type: "ellipse" }));
   check(
     "an ellipse projects to a ring, not a box",
