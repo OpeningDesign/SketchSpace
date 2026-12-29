@@ -159,6 +159,19 @@ export type Mark = {
   stroke?: number;
   /** Font size in plane metres, on the same terms as `stroke`. */
   font?: number;
+  /**
+   * Arrowhead length in plane metres, for each end that carries one.
+   *
+   * Captured here rather than worked out when drawing, for the same reason as
+   * `stroke` and `font`: a head is a size, so it belongs to the building. The
+   * size itself is Excalidraw's - per head type, capped against the segment it
+   * sits on - so what is stored is the head the reviewer actually saw, in units
+   * that survive the drawing being reissued at another scale.
+   *
+   * Absent when the mark has no heads, and on a record written before this was
+   * stored; see `redlineProjection.ts` for what happens then.
+   */
+  head?: { start?: number; end?: number };
   /** Set only when it differs from the redline's author. */
   by?: Attribution | null;
   byGuest?: Guest | null;
@@ -335,6 +348,72 @@ const extentOf = (element: SceneMark): "points" | "model" =>
   element.points ? "points" : "model";
 
 /**
+ * How long Excalidraw draws each head type, in canvas pixels.
+ *
+ * Its own numbers, from `getArrowheadSize` in `packages/element/src/bounds.ts`.
+ * Copied rather than imported because the server does not load the editor, and
+ * the point of storing a head size at all is to record what the reviewer saw.
+ */
+const HEAD_PX: Record<string, number> = {
+  arrow: 25,
+  diamond: 12,
+  diamond_outline: 12,
+};
+const HEAD_PX_DEFAULT = 15;
+
+/**
+ * Excalidraw shrinks a head on a short arrow so it does not swallow the line,
+ * against the length of the segment it sits on rather than the whole shaft.
+ */
+const headCapFactor = (kind: string): number =>
+  kind === "diamond" || kind === "diamond_outline" ? 0.25 : 0.5;
+
+/**
+ * The length of one head in canvas pixels, as drawn.
+ *
+ * `points` are the element's own, so this is measured on the segment the head
+ * is on: the last for an end head, the first for a start head.
+ */
+const headPixels = (
+  kind: string,
+  points: readonly (readonly [number, number])[],
+  atEnd: boolean,
+): number => {
+  const [tip, next] = atEnd
+    ? [points[points.length - 1]!, points[points.length - 2]!]
+    : [points[0]!, points[1]!];
+  const segment = Math.hypot(tip[0] - next[0], tip[1] - next[1]);
+  const size = HEAD_PX[kind] ?? HEAD_PX_DEFAULT;
+  return Math.min(size, segment * headCapFactor(kind));
+};
+
+/**
+ * The arrowhead lengths of an element, in plane metres.
+ *
+ * Undefined when it has no heads, so the field stays off a mark that is not an
+ * arrow rather than being written as an empty object.
+ */
+const headOf = (
+  element: SceneMark,
+  perMetre: number,
+): { start?: number; end?: number } | undefined => {
+  const points = element.points;
+  if (!points || points.length < 2) {
+    return undefined;
+  }
+  const head: { start?: number; end?: number } = {};
+  const start = element.startArrowhead;
+  const end = element.endArrowhead;
+  if (typeof end === "string" && end !== "none") {
+    head.end = round(headPixels(end, points, true) / perMetre);
+  }
+  if (typeof start === "string" && start !== "none") {
+    head.start = round(headPixels(start, points, false) / perMetre);
+  }
+  return head.start === undefined && head.end === undefined ? undefined : head;
+};
+
+/**
  * Scene pixels per metre on the drawing's plane, at this placement.
  *
  * This is what turns a stroke width or a font size - both in pixels, both
@@ -428,6 +507,12 @@ export const markFromElement = (
     if (fontSize !== null) {
       mark.font = round(fontSize / perMetre);
       delete mark.element.fontSize;
+    }
+    // The head type stays in `element` - it is notation, not a size - while how
+    // big it was drawn becomes building metres like everything else.
+    const head = headOf(element, perMetre);
+    if (head) {
+      mark.head = head;
     }
   }
 

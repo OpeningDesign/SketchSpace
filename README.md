@@ -712,7 +712,8 @@ was drawn. A mark touching no drawing at all belongs to the sheet, and is not
 written yet.
 
 **A markup is a drawing on the building, so everything in it with a size
-scales** — position, extent, stroke width and text size alike. A cloud that
+scales** — position, extent, stroke width, text size and arrowhead length
+alike. A cloud that
 halves beside a note that does not is one drawn thing coming apart, which is
 what settled this. The cost is that a note drawn on a detail at 3"=1'-0" and
 reissued at 1/4" comes back a twelfth of the size and unreadable; that is the
@@ -816,6 +817,13 @@ into **world metres** in SketchSpace, with its pen width and type size in
 on the sheet changes nothing in the viewport, and regenerating it at another
 scale changes only the weight of the pen — the same thing that happens on paper.
 
+- **An arrow arrives as an arrow.** Its head is drawn as geometry of its own —
+  barbed, triangle, diamond, round or bar — at the length Excalidraw drew it,
+  stored in metres on the plane like the pen and the type size. So a head scales
+  with the building along with everything else: reissue the drawing at half the
+  scale and the head halves on the page exactly as the cloud beside it does. A
+  filled head comes back as an outline, because Bonsai's decorators draw lines,
+  and a head type this does not know is left off with the shaft still drawn.
 - **Nothing is written to the IFC**, and no undo step is left in Blender. A
   redline is a remark *about* the model rather than a part of it; turning one
   into an `IfcAnnotation` would be a separate, deliberate act.

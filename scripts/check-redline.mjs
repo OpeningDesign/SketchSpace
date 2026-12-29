@@ -37,7 +37,7 @@ import {
   MARKS_SCHEMA,
 } from "../dist/server/redline.js";
 import { readDrawingView, planePointToModel } from "../dist/server/viewpoint.js";
-import { shapeOf } from "../dist/server/redlineProjection.js";
+import { shapeOf, shapesOf } from "../dist/server/redlineProjection.js";
 
 let failures = 0;
 
@@ -714,6 +714,153 @@ try {
       labelShape.text === label.text &&
       Math.abs(labelShape.sizeMm - label.fontSize / MM_TO_PX) < 1e-4,
     labelShape ? `${labelShape.sizeMm.toFixed(3)} mm type` : "nothing",
+  );
+
+  /* ----------------------------- arrowheads ------------------------------ */
+
+  // An arrow with no head is a line, and the head is the half that says which
+  // way the remark points. It is geometry generated here rather than stored, so
+  // the checks are about the frame it is generated in and the size it comes out.
+  const arrow = {
+    id: "mark0000000000000006",
+    type: "arrow",
+    x: boxAt.x,
+    y: boxAt.y,
+    points: [
+      [0, 0],
+      [px(30), px(10)],
+    ],
+    strokeColor: "#e03131",
+    strokeWidth: 0.5,
+    opacity: 100,
+    startArrowhead: null,
+    endArrowhead: "arrow",
+  };
+  const arrowMark = markFromElement(view, placed, arrow);
+  const arrowShapes = shapesOf(view, arrowMark);
+  const head = arrowShapes[1];
+  check(
+    "an arrow's head is sent as a polyline of its own",
+    arrowShapes.length === 2 && head.kind === "polyline" && head.points.length === 3 && !head.closed,
+    arrowShapes.length === 2 ? `shaft plus ${head.points.length} points, open` : `${arrowShapes.length} shapes`,
+  );
+
+  // The head is built on the far end of the shaft, which is the one thing about
+  // it that cannot be eyeballed in a viewport: a head generated in the wrong
+  // frame still looks like an arrowhead, just one on the wrong end or at the
+  // anchor. The middle point of a barbed head is its tip.
+  const far = planePointToModel(view, {
+    u: arrowMark.at[0] + arrowMark.points[1][0],
+    v: arrowMark.at[1] + arrowMark.points[1][1],
+  });
+  const tipOff = Math.max(
+    Math.abs(head.points[1][0] - far.x),
+    Math.abs(head.points[1][1] - far.y),
+    Math.abs(head.points[1][2] - far.z),
+  );
+  check(
+    "and its tip is the end of the shaft, in the model",
+    tipOff < 1e-9,
+    `${tipOff.toExponential(2)} m from the arrow's own far end`,
+  );
+
+  // Paper millimetres per plane metre, derived rather than imported: the pen is
+  // stored in plane metres and sent in paper millimetres, so the two together
+  // say what the scale is. That makes this an independent reading of it.
+  const paperPerMetre = (shape, mark) => shape.widthMm / mark.stroke;
+  const barbLength = (shape) =>
+    Math.hypot(
+      shape.points[0][0] - shape.points[1][0],
+      shape.points[0][1] - shape.points[1][1],
+      shape.points[0][2] - shape.points[1][2],
+    );
+  // The head is the size Excalidraw drew it, converted once when the mark was
+  // written: 25 px for a barbed head, capped at half the segment it sits on.
+  // Checked in paper millimetres because that is the only place the number is
+  // recognisable - in the model it is a length in metres of building.
+  const headMm = barbLength(head) * paperPerMetre(arrowShapes[0], arrowMark);
+  check(
+    "a head is the size Excalidraw drew it",
+    Math.abs(headMm - 25 / MM_TO_PX) < 1e-3,
+    `${headMm.toFixed(3)} mm of paper, from 25 px of canvas`,
+  );
+  check(
+    "and it is stored as a building size, not a paper one",
+    typeof arrowMark.head?.end === "number" && arrowMark.head.start === undefined,
+    `${arrowMark.head?.end} m on the plane, end only`,
+  );
+
+  // **A head scales like everything else in a markup**, which is the whole
+  // reason it is stored rather than worked out here. Reissue the drawing at half
+  // the scale and the head halves on the page exactly as the pen does - the
+  // arrow stays one drawn thing instead of coming apart.
+  const halfArrow = shapesOf(rescaled, arrowMark);
+  const halfMm = barbLength(halfArrow[1]) * paperPerMetre(halfArrow[0], arrowMark);
+  check(
+    "and it halves at half the scale, in step with the pen",
+    Math.abs(halfMm - headMm / 2) < 1e-6 &&
+      Math.abs(halfArrow[0].widthMm - arrowShapes[0].widthMm / 2) < 1e-6,
+    `${headMm.toFixed(3)} mm of head became ${halfMm.toFixed(3)}, pen ${arrowShapes[0].widthMm.toFixed(4)} became ${halfArrow[0].widthMm.toFixed(4)}`,
+  );
+
+  // The same arrow drawn short: Excalidraw shrinks a head rather than letting it
+  // swallow the line, and the cap belongs at write time because the segment it
+  // is capped against is the one on the canvas.
+  const stub = markFromElement(view, placed, {
+    ...arrow,
+    id: "mark0000000000000007",
+    points: [
+      [0, 0],
+      [px(4), 0],
+    ],
+  });
+  const stubMm = barbLength(shapesOf(view, stub)[1]) * paperPerMetre(shapesOf(view, stub)[0], stub);
+  check(
+    "a head on a short arrow is shrunk, not left to swallow it",
+    Math.abs(stubMm - px(4) / 2 / MM_TO_PX) < 1e-3,
+    `${stubMm.toFixed(3)} mm on a ${px(4).toFixed(1)} px arrow - half the segment`,
+  );
+
+  // A record written before head sizes were stored still has to draw an arrow,
+  // and the only size available then is a paper one.
+  const legacy = { ...arrowMark, head: undefined };
+  const legacyMm = barbLength(shapesOf(view, legacy)[1]) * paperPerMetre(shapesOf(view, legacy)[0], legacy);
+  check(
+    "a record that does not say falls back to a paper-sized head",
+    Math.abs(legacyMm - 3) < 1e-3,
+    `${legacyMm.toFixed(3)} mm - an unscaled head beats an arrow with none`,
+  );
+
+  const twoHeaded = markFromElement(view, placed, {
+    ...arrow,
+    id: "mark0000000000000008",
+    startArrowhead: "triangle",
+  });
+  check(
+    "a head on each end is two heads, each its own size",
+    shapesOf(view, twoHeaded).length === 3 &&
+      Math.abs(twoHeaded.head.start - (15 / 25) * twoHeaded.head.end) < 1e-6,
+    `shaft, end at ${twoHeaded.head.end} m, start at ${twoHeaded.head.start} m - 25 px against 15`,
+  );
+  const triangleHead = shapesOf(
+    view,
+    markFromElement(view, placed, { ...arrow, id: "mark0000000000000009", endArrowhead: "triangle" }),
+  )[1];
+  check(
+    "a triangle head closes and a barbed one does not",
+    triangleHead.closed === true && triangleHead.points.length === 3 && head.closed === false,
+    "a filled head comes back as an outline - a decorator draws lines",
+  );
+  check(
+    "a head type it does not know is left off, and the shaft still drawn",
+    shapesOf(view, { ...arrowMark, element: { ...arrowMark.element, endArrowhead: "crowfoot_many" } })
+      .length === 1,
+    "the same rule as an unknown element type",
+  );
+  check(
+    "a closed stroke carries no head, having no ends",
+    shapesOf(view, { ...mark, element: { ...mark.element, endArrowhead: "arrow" } }).length === 1,
+    "asked for one anyway",
   );
 
   // Refusing to draw is the right answer for a shape this cannot work out. A

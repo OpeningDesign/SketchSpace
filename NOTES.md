@@ -478,6 +478,29 @@ real `sioserver.py`, the real client, a real model loaded, an unsaved rename -
 was tested with `blender --background` by calling the queue processor in a
 loop, which is all Blender's timer does.
 
+**An arrowhead is a size, so it is stored, not recomputed.** The first attempt
+made it 3 mm of paper at any scale, reasoning that a head is notation and that
+drafting standards fix it on the sheet. Ryan's answer was that it should scale
+like everything else, and he is right: the rule here is that a markup is one
+drawn thing, and an arrow whose head keeps its paper size while its shaft halves
+is the same coming-apart that settled the pen and the type size. The fix is the
+same shape as those - capture the length when the mark is written, in plane
+metres, and let the projection use it verbatim.
+
+What that buys beyond consistency is fidelity, because the number captured is
+Excalidraw's own: 25 px for a barbed head, 12 for a diamond, 15 for the rest,
+already capped at half the segment the head sits on (a quarter for a diamond).
+A head sized from the stored pen instead would have been wrong twice over -
+Excalidraw draws the same head whatever pen is chosen, and the cap is against
+the segment, not the pen.
+
+**The cap belongs at write time**, because the segment it caps against is the one
+on the canvas. Re-capping at projection time would give the same answer only
+while nothing has moved, and silently a different one once a drawing is reissued.
+
+Drawing any of it needed no Bonsai change: a head is just more polyline, which
+the decorator already draws.
+
 **Say which Bonsai is needed in one place, not in each section that needs it.**
 Three sections of the README each stated part of the answer, and when the
 redline work was cherry-picked onto #9555 one of them still read "two additions
@@ -922,6 +945,16 @@ pure module for that reason, so `npm run check:redline` exercises it with no
 password, no port and no Blender: moving the drawing on the sheet changes
 nothing in the model, redrawing it at another scale changes nothing either, and
 the pen halves, because a pen is paper.
+
+**Arrowheads came next, and cost nothing in Bonsai.** The head *type* was
+already in each record - a mark keeps its element verbatim apart from the things
+that cannot be - so only its length had to be added, in plane metres beside
+`stroke` and `font`. A head becomes polyline geometry of its own, which the
+decorator already knows how to draw: barbed heads open, triangle, diamond and
+round heads closed, a filled one necessarily an outline, and an unrecognised one
+left off with the shaft still drawn. A record written before the length was
+stored falls back to a paper-sized head, the same way one written before pens
+scaled falls back to the element's pixel width.
 
 Nothing is written to the IFC and no undo step is left: a redline is a remark
 *about* the model, held by whoever is reviewing, and promoting one into an
@@ -2018,6 +2051,12 @@ pixel values in `element`, which are used as-is. So the first rescale after the
 change leaves old marks' pen weights at their old paper size, and every rescale
 after that scales them. Not worth a migration: the alternative is guessing what
 scale a record was drawn at from a string like `1/4"=1'-0"`.
+
+`head` was added later on exactly these terms - an arrowhead's length in plane
+metres, absent on anything written before it - and takes the same fallback: a
+paper-sized head rather than no head. An arrowhead is the one of the three whose
+size was never in the element to fall back to, since Excalidraw derives it from
+the head type.
 
 ### The scene was right and the store was a version behind
 

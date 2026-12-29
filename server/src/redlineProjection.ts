@@ -97,6 +97,23 @@ const colourOf = (element: Record<string, unknown>): string => {
 const ELLIPSE_SEGMENTS = 48;
 
 /**
+ * How long an arrowhead is on a record that does not say, in paper millimetres.
+ *
+ * A head's length is normally stored in plane metres, like the pen and the type
+ * size, so it scales with the building along with everything else in a markup.
+ * This is only the fallback for a record written before it was stored - the same
+ * situation as `stroke` and `font` falling back to the element's pixel value,
+ * and the same bargain: a head that does not scale beats an arrow with no head.
+ */
+const HEAD_FALLBACK_MM = 3;
+
+/** Half-angle of a barbed head, close enough to Excalidraw's own look. */
+const BARB_RADIANS = Math.PI / 6;
+
+/** Segments in a round head. Few, because it is never more than a few mm across. */
+const HEAD_CIRCLE_SEGMENTS = 16;
+
+/**
  * The outline of a mark, in plane metres, relative to its anchor.
  *
  * Returning offsets rather than absolute points keeps this independent of the
@@ -164,12 +181,152 @@ const outlineOf = (mark: Mark): { points: [number, number][]; closed: boolean } 
   return null;
 };
 
+/** A point or direction on the plane, in metres. The plane's own u/v. */
+type PlaneVec = [number, number];
+
+/** An outline in plane metres, relative to a mark's anchor. */
+type Outline = { points: PlaneVec[]; closed: boolean };
+
+/**
+ * `none` and a missing field both mean no head. Any other string is a head type
+ * `headOutline` either knows or declines.
+ */
+const headKindOf = (value: unknown): string | null =>
+  typeof value === "string" && value !== "none" ? value : null;
+
+/**
+ * The outward unit direction of a shaft at one of its ends.
+ *
+ * Walks in from `from` until it finds a point that is not coincident with the
+ * tip, so a repeated vertex - which a freehand arrow can easily have - does not
+ * leave the head pointing nowhere. `null` when every point is the same point.
+ */
+const directionAt = (points: PlaneVec[], from: number, step: number): PlaneVec | null => {
+  const tip = points[from]!;
+  for (let i = from + step; i >= 0 && i < points.length; i += step) {
+    const dx = tip[0] - points[i]![0];
+    const dy = tip[1] - points[i]![1];
+    const length = Math.hypot(dx, dy);
+    if (length > 1e-12) {
+      return [dx / length, dy / length];
+    }
+  }
+  return null;
+};
+
+/**
+ * One arrowhead, in plane metres relative to the mark's anchor.
+ *
+ * `tip` is the end of the shaft and `dir` points out along it, so the start and
+ * end of an arrow differ only in what is passed in here.
+ *
+ * `null` for a head this does not know - `crowfoot_many` and whatever
+ * Excalidraw adds next. A head drawn as the wrong shape is a worse answer than
+ * one that is missing, which is the rule `outlineOf` follows too.
+ */
+const headOutline = (kind: string, tip: PlaneVec, dir: PlaneVec, length: number): Outline | null => {
+  const perp: PlaneVec = [-dir[1], dir[0]];
+  // Back along the shaft by `in`, then across it by `across`.
+  const at = (into: number, across: number): PlaneVec => [
+    tip[0] - dir[0] * into + perp[0] * across,
+    tip[1] - dir[1] * into + perp[1] * across,
+  ];
+
+  switch (kind) {
+    case "arrow": {
+      const back = length * Math.cos(BARB_RADIANS);
+      const out = length * Math.sin(BARB_RADIANS);
+      return { points: [at(back, out), tip, at(back, -out)], closed: false };
+    }
+    case "triangle":
+    case "triangle_outline":
+      return { points: [tip, at(length, length / 2), at(length, -length / 2)], closed: true };
+    case "diamond":
+    case "diamond_outline":
+      return {
+        points: [tip, at(length / 2, length / 2), at(length, 0), at(length / 2, -length / 2)],
+        closed: true,
+      };
+    case "dot":
+    case "circle":
+    case "circle_outline": {
+      // Centred a radius back from the tip, so the circle touches the end of
+      // the shaft rather than overshooting it.
+      const r = length / 2;
+      const points: PlaneVec[] = [];
+      for (let i = 0; i < HEAD_CIRCLE_SEGMENTS; i++) {
+        const t = (i / HEAD_CIRCLE_SEGMENTS) * 2 * Math.PI;
+        points.push([tip[0] - dir[0] * r + r * Math.cos(t), tip[1] - dir[1] * r + r * Math.sin(t)]);
+      }
+      return { points, closed: true };
+    }
+    case "bar":
+      return { points: [at(0, length / 2), at(0, -length / 2)], closed: false };
+    default:
+      return null;
+  }
+};
+
+/**
+ * The arrowheads of a mark, in plane metres relative to its anchor.
+ *
+ * Only an open shaft has ends to put one on: a closed stroke has none, and a
+ * mark whose extent *is* its geometry - a rectangle, an ellipse - is not a line.
+ *
+ * The length comes from the record, in plane metres, so it is the head the
+ * reviewer drew: Excalidraw's own size for that head type, already capped
+ * against the segment it sits on, measured at the scale it was drawn at. Nothing
+ * is recomputed or re-capped here, because the geometry it would be capped
+ * against is the same geometry it was capped against then.
+ */
+const headOutlines = (mark: Mark, shaft: Outline, perMetre: number): Outline[] => {
+  if (shaft.closed || shaft.points.length < 2) {
+    return [];
+  }
+  const start = headKindOf(mark.element.startArrowhead);
+  const end = headKindOf(mark.element.endArrowhead);
+  if (!start && !end) {
+    return [];
+  }
+
+  /** Plane metres, from the record, or the paper-sized fallback. */
+  const lengthOf = (stored: number | undefined): number | null => {
+    if (typeof stored === "number" && stored > 0) {
+      return stored;
+    }
+    return perMetre > 0 ? HEAD_FALLBACK_MM / perMetre : null;
+  };
+
+  const heads: Outline[] = [];
+  for (const [kind, stored, from, step] of [
+    [end, mark.head?.end, shaft.points.length - 1, -1],
+    [start, mark.head?.start, 0, 1],
+  ] as const) {
+    if (!kind) {
+      continue;
+    }
+    const length = lengthOf(stored);
+    const dir = length === null ? null : directionAt(shaft.points, from, step);
+    const head = dir && headOutline(kind, shaft.points[from]!, dir, length!);
+    if (head) {
+      heads.push(head);
+    }
+  }
+  return heads;
+};
+
 const asWorld = (view: DrawingView, u: number, v: number): WorldPoint => {
   const p = planePointToModel(view, { u, v });
   return [p.x, p.y, p.z];
 };
 
-/** One mark to one shape, or null when its outline cannot be worked out. */
+/**
+ * The body of one mark - its shaft, its outline or its text - or null when that
+ * cannot be worked out.
+ *
+ * This is not what a renderer wants: an arrow's heads are shapes of their own.
+ * Use `shapesOf`, which is this plus those.
+ */
 export const shapeOf = (view: DrawingView, mark: Mark): RedlineShape | null => {
   const perMetre = paperPerMetre(view);
   const colour = colourOf(mark.element);
@@ -217,6 +374,46 @@ export const shapeOf = (view: DrawingView, mark: Mark): RedlineShape | null => {
 };
 
 /**
+ * Everything one mark draws: its body, then any arrowheads.
+ *
+ * A head is a separate polyline rather than part of the shaft because it is a
+ * different shape from the line it sits on - a barbed head is open, a triangle
+ * is closed, and the shaft is neither. It inherits the body's pen, colour and
+ * opacity, because it is the same stroke of the same pen.
+ *
+ * A filled head comes back as an outline: Bonsai's decorators draw line
+ * geometry, so there is nothing to fill it with. That is a visible difference
+ * from the canvas for `triangle` and `dot`, and the honest alternative - not
+ * drawing the head at all - is worse.
+ */
+export const shapesOf = (view: DrawingView, mark: Mark): RedlineShape[] => {
+  const body = shapeOf(view, mark);
+  if (!body) {
+    return [];
+  }
+  if (body.kind !== "polyline") {
+    return [body];
+  }
+  const shaft = outlineOf(mark);
+  if (!shaft) {
+    return [body];
+  }
+  return [
+    body,
+    ...headOutlines(mark, shaft, paperPerMetre(view)).map(
+      (head): RedlineShape => ({
+        kind: "polyline",
+        points: head.points.map(([du, dv]) => asWorld(view, mark.at[0] + du, mark.at[1] + dv)),
+        closed: head.closed,
+        widthMm: body.widthMm,
+        colour: body.colour,
+        alpha: body.alpha,
+      }),
+    ),
+  ];
+};
+
+/**
  * A record to an overlay.
  *
  * Nothing in this module reads a database, a layout or the canvas, and that is
@@ -229,9 +426,7 @@ export const overlayFromRecord = (
   redline: Redline,
   marks: Mark[],
 ): RedlineOverlay | null => {
-  const shapes = marks
-    .map((mark) => shapeOf(view, mark))
-    .filter((shape): shape is RedlineShape => shape !== null);
+  const shapes = marks.flatMap((mark) => shapesOf(view, mark));
   if (shapes.length === 0 || !redline.anchor.drawing) {
     return null;
   }
