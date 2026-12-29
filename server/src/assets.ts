@@ -69,6 +69,28 @@ export const decodeDataURL = (
   };
 };
 
+/**
+ * The file extension for a stored asset's MIME type, dot included.
+ *
+ * Assets on disk are named by content hash alone, which is right for something
+ * served over HTTP with its type in a header. A copy meant to be opened by name
+ * - by Blender, by an image viewer, by whoever is reading the project repo -
+ * needs the type back in the name, because nothing else there carries it.
+ *
+ * Empty for a type not listed, rather than a guessed extension: a `.png` that is
+ * not a PNG is worse than a file with no extension, which most readers sniff.
+ */
+export const extensionForMime = (mimeType: string): string =>
+  ({
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/svg+xml": ".svg",
+    "image/bmp": ".bmp",
+    "image/avif": ".avif",
+  })[mimeType.toLowerCase().split(";")[0]!.trim()] ?? "";
+
 /** The URL an element's `dataURL` points at. Same-origin, so it just works. */
 export const assetUrl = (boardId: string, fileId: string): string =>
   `/api/boards/${boardId}/assets/${fileId}`;

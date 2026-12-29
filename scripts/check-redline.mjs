@@ -20,7 +20,7 @@
  * No server, no Blender, no forge. Files are written to a temporary directory,
  * never into a project.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -32,6 +32,8 @@ import {
   listRedlines,
   markFromElement,
   readRedline,
+  redlineImageFor,
+  syncRedlineImages,
   writeRedline,
   REDLINE_SCHEMA,
   MARKS_SCHEMA,
@@ -560,6 +562,58 @@ try {
     "positions are rounded to a micron",
     !/\d\.\d{7,}/.test(first),
     "no sixteenth decimal to show up as a change",
+  );
+
+  /* ------------------- images stored beside the record ------------------- */
+
+  // An image mark's bytes live in the server's data directory, keyed by board,
+  // which the project repo cannot reach. A copy beside the record is what makes
+  // a redline self-contained - and what gives Blender a path it can open.
+  const photo = Buffer.from("not really a png, but bytes are bytes");
+  syncRedlineImages(root, id, [{ fileId: "abc123", extension: ".png", bytes: photo }]);
+  const stored = redlineImageFor(root, id, "abc123");
+  check(
+    "an image mark's bytes are stored beside its record",
+    stored !== null && readFileSync(stored).equals(photo),
+    stored ? path.relative(dir, stored).replace(/\\/g, "/") : "nothing written",
+  );
+
+  // Ids are content hashes, so a file already there is already right. This runs
+  // on every autosave, and rewriting bytes would churn git and Dropbox for
+  // nothing - so the check is that the file is not touched, not merely correct.
+  const before = statSync(stored).mtimeMs;
+  syncRedlineImages(root, id, [{ fileId: "abc123", extension: ".png", bytes: photo }]);
+  check(
+    "and storing them again does not rewrite the file",
+    statSync(redlineImageFor(root, id, "abc123")).mtimeMs === before,
+    "a content hash that is already on disk is already right",
+  );
+
+  // Pruning one of two is the case the loop is for. Checking only the empty set
+  // would pass with no pruning at all, since that path removes the folder
+  // wholesale - which is exactly what an earlier version of this check did.
+  const another = Buffer.from("a different image");
+  syncRedlineImages(root, id, [
+    { fileId: "abc123", extension: ".png", bytes: photo },
+    { fileId: "def456", extension: ".jpg", bytes: another },
+  ]);
+  syncRedlineImages(root, id, [{ fileId: "def456", extension: ".jpg", bytes: another }]);
+  const kept = redlineImageFor(root, id, "def456");
+  check(
+    "dropping one image of two keeps the other",
+    redlineImageFor(root, id, "abc123") === null &&
+      kept !== null &&
+      readFileSync(kept).equals(another),
+    kept ? `${path.basename(kept)} stayed, abc123.png went` : "the wrong one went",
+  );
+
+  syncRedlineImages(root, id, []);
+  check(
+    "an image the marks no longer refer to is dropped, folder and all",
+    redlineImageFor(root, id, "abc123") === null &&
+      !existsSync(path.join(dir, "images")) &&
+      readRedline(root, id) !== null,
+    "a record that never had an image looks like one whose image was deleted",
   );
 
   const loaded = readRedline(root, id);

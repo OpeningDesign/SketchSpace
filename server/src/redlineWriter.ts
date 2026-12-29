@@ -14,8 +14,9 @@
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 
+import { extensionForMime, readAsset } from "./assets.js";
 import { MM_TO_PX, parseLayout } from "./bonsaiLayout.js";
-import { listPages } from "./db.js";
+import { findFile, listPages } from "./db.js";
 import { placementsAsDrawn } from "./drawingSizes.js";
 import { pushBoardRedlines } from "./redlineFeed.js";
 import { flushLayoutAutosave } from "./layoutWriter.js";
@@ -27,9 +28,11 @@ import {
   readRedline,
   redlineDir,
   round,
+  syncRedlineImages,
   writeRedline,
   REDLINE_SCHEMA,
   type Mark,
+  type MarkImage,
   type Redline,
   type SceneMark,
 } from "./redline.js";
@@ -137,6 +140,47 @@ const merge = (fresh: Redline, existing: Redline | null): Redline =>
 /**
  * @param write when false, computes what would be written without touching a file.
  */
+/** Assets already complained about, so a missing one is logged once. */
+const missingAssets = new Set<string>();
+
+/**
+ * The images a record's marks refer to, read from the board's assets.
+ *
+ * Deduplicated by `fileId`, because the same photo pasted twice is one file:
+ * ids are content hashes, so two marks sharing one are sharing the bytes too.
+ *
+ * A mark whose asset cannot be read is *not* dropped. The image is a copy for
+ * other readers; the mark itself is anchored geometry and still worth writing,
+ * so a missing file costs an unfilled box in Blender rather than a lost remark.
+ */
+const imagesFor = (boardId: string, marks: readonly Mark[]): MarkImage[] => {
+  const images = new Map<string, MarkImage>();
+  for (const mark of marks) {
+    const fileId = mark.element.fileId;
+    if (mark.element.type !== "image" || typeof fileId !== "string" || images.has(fileId)) {
+      continue;
+    }
+    const record = findFile(fileId, boardId);
+    try {
+      images.set(fileId, {
+        fileId,
+        extension: extensionForMime(record?.mime_type ?? ""),
+        bytes: readAsset(boardId, fileId),
+      });
+    } catch (error) {
+      if (!missingAssets.has(fileId)) {
+        missingAssets.add(fileId);
+        console.warn(
+          `[sketchspace] redline image ${fileId} could not be read, so it is not stored ` +
+            `beside the record; the mark is written anyway:`,
+          error,
+        );
+      }
+    }
+  }
+  return [...images.values()];
+};
+
 export const pushBoardToRedlines = (boardId: string, write: boolean): RedlinePush => {
   const errors: string[] = [];
   const projects = new Map<
@@ -249,6 +293,9 @@ export const pushBoardToRedlines = (boardId: string, write: boolean): RedlinePus
       const record = merge(fresh, existing?.redline ?? null);
       if (write) {
         writeRedline(dir, record, anchored);
+        // Here and not in `writeRedline`, because this is the one pass that has
+        // seen the record's whole mark set - the only safe place to prune from.
+        syncRedlineImages(dir, id, imagesFor(boardId, anchored));
       }
       project.written.push(id);
     }

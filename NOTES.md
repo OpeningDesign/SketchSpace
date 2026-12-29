@@ -478,6 +478,13 @@ real `sioserver.py`, the real client, a real model loaded, an unsaved rename -
 was tested with `blender --background` by calling the queue processor in a
 loop, which is all Blender's timer does.
 
+**Check the branch you meant to check.** The first version of the image-pruning
+check stored one image and then synced an empty set — which passes with no
+pruning at all, because the empty case removes the folder wholesale and never
+reaches the loop. Removing the loop entirely changed nothing and every check
+still said ok. Pruning one image of two is the case that exercises it, and
+sabotage is what found the gap: a check that cannot fail is not a check.
+
 **An arrowhead is a size, so it is stored, not recomputed.** The first attempt
 made it 3 mm of paper at any scale, reasoning that a head is notation and that
 drafting standards fix it on the sheet. Ryan's answer was that it should scale
@@ -955,6 +962,27 @@ round heads closed, a filled one necessarily an outline, and an unrecognised one
 left off with the shaft still drawn. A record written before the length was
 stored falls back to a paper-sized head, the same way one written before pens
 scaled falls back to the element's pixel width.
+
+**Images are stored beside the record, ahead of Bonsai being able to draw them.**
+An image mark already reaches the viewport as a correctly placed empty box, since
+`outlineOf` treats it like a rectangle. Filling it needs a textured quad -
+`gpu.shader.from_builtin("IMAGE")`, a `GPUTexture`, alpha blending - which is new
+drawing machinery rather than more polyline, so unlike arrowheads it costs a
+Bonsai change.
+
+The transport decision came first and is worth the asymmetry: not base64 through
+socket.io, where a site photo is megabytes on a queue meant for small operator
+payloads, but a file path - which is honest because Bonsai's server binds
+`127.0.0.1`, so SketchSpace and Blender are necessarily on the same machine. The
+path has to be one the project repo can offer, which the server's data directory
+is not, hence the copy. Worth doing on its own terms: a record that references
+bytes it does not carry is not a record.
+
+The datablock question is the one to get right next: `bpy.data.images.load()`
+makes an ID that shows in the outliner. Holding it only in a Python dict leaves
+its user count at zero, so Blender drops it on save or reload and the "nothing is
+written to your file" promise holds - but by arrangement, so it belongs in a
+comment rather than in someone's memory.
 
 Nothing is written to the IFC and no undo step is left: a redline is a remark
 *about* the model, held by whoever is reviewing, and promoting one into an

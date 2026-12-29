@@ -20,7 +20,14 @@
  *
  * Nothing here touches git. Files are written; committing is a person's act.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 
 import { MM_TO_PX, type Placement } from "./bonsaiLayout.js";
@@ -645,6 +652,85 @@ export const writeRedline = (
   writeFileSync(path.join(dir, "redline.json"), asJson(redline), "utf8");
   writeFileSync(path.join(dir, "marks.json"), asJson(file), "utf8");
   return dir;
+};
+
+/** The bytes one image mark refers to, ready to be stored beside its record. */
+export type MarkImage = { fileId: string; extension: string; bytes: Buffer };
+
+/** Where a record keeps the images its marks refer to. */
+export const redlineImagesDir = (projectRoot: string, id: string): string =>
+  path.join(redlineDir(projectRoot, id), "images");
+
+/**
+ * The file an image mark's bytes are in, or null when they were never stored.
+ *
+ * Found by `fileId` rather than by a path written on the mark, deliberately:
+ * the element already carries `fileId`, so a stored path would be a second copy
+ * of the same fact - one that every rebuild of a mark from the scene would have
+ * to remember to carry, and would silently drop when it did not. The extension
+ * is whatever the image is, hence a search rather than a join.
+ */
+export const redlineImageFor = (
+  projectRoot: string,
+  id: string,
+  fileId: string,
+): string | null => {
+  const dir = redlineImagesDir(projectRoot, id);
+  if (!existsSync(dir)) {
+    return null;
+  }
+  const found = readdirSync(dir).find(
+    (name) => name === fileId || name.startsWith(`${fileId}.`),
+  );
+  return found ? path.join(dir, found) : null;
+};
+
+/**
+ * Store the images a record's marks refer to, and drop the ones they no longer
+ * do.
+ *
+ * **A redline has to be self-contained.** The bytes live in the server's data
+ * directory, keyed by board, which is not somewhere the project repo can reach:
+ * restore a backup without `--assets` and the mark would survive while its image
+ * did not, and a Blender asked to draw it has no path to open. A copy beside the
+ * record fixes both, and costs a duplicate of something small.
+ *
+ * Ids are content hashes, so a file that is already there is already right and
+ * is left alone - this runs on every autosave, and rewriting bytes would churn
+ * git and Dropbox for nothing.
+ *
+ * Call it only from a writer that has seen the record's *whole* mark set.
+ * Pruning against a partial set would delete images still in use.
+ */
+export const syncRedlineImages = (
+  projectRoot: string,
+  id: string,
+  images: readonly MarkImage[],
+): void => {
+  const dir = redlineImagesDir(projectRoot, id);
+  const wanted = new Map(images.map((image) => [`${image.fileId}${image.extension}`, image]));
+
+  if (existsSync(dir)) {
+    for (const name of readdirSync(dir)) {
+      if (!wanted.has(name)) {
+        rmSync(path.join(dir, name), { force: true });
+      }
+    }
+  }
+  if (wanted.size === 0) {
+    // Nothing to keep: take the folder with it, so a record that never had an
+    // image looks no different from one whose image was deleted.
+    rmSync(dir, { recursive: true, force: true });
+    return;
+  }
+
+  mkdirSync(dir, { recursive: true });
+  for (const [name, image] of wanted) {
+    const file = path.join(dir, name);
+    if (!existsSync(file)) {
+      writeFileSync(file, image.bytes);
+    }
+  }
 };
 
 export const readRedline = (

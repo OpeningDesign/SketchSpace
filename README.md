@@ -695,7 +695,16 @@ beside the layouts and the drawings it annotates:
     01JGQ8F3K2ZB7X9W4NRYT6VHMC/
       redline.json     intent, anchor, viewpoint, status
       marks.json       the marks themselves
+      images/          any image a mark refers to, by its file id
 ```
+
+**A redline is self-contained.** An image pasted onto a drawing is stored twice:
+once in the server's data directory, where the browser fetches it from, and once
+beside the record. The copy is what makes the record stand on its own — restore
+a backup without `--assets` and the mark would otherwise survive while its image
+did not, and nothing outside the server would have a path to open. File ids are
+content hashes, so a copy already on disk is left alone rather than rewritten,
+and an image no longer referred to is removed along with the folder.
 
 Positions are stored in **metres on the drawing's plane**, not in pixels or
 paper millimetres — so a mark is anchored by its coordinate system rather than
