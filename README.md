@@ -860,6 +860,12 @@ scale changes only the weight of the pen — the same thing that happens on pape
   [IfcOpenShell#10675](https://github.com/IfcOpenShell/IfcOpenShell/issues/10675).
   When no connected
   Blender has a board's model, the server log says so rather than going quiet.
+- **They can be switched off in Blender.** A **Redlines** checkbox appears in
+  the drawing workspace tool, under *Viewport Annotations*, with the number of
+  remarks on it — and only while something is pushing them, so its appearing is
+  also how you learn this Blender is being fed. Off hides without discarding, so
+  turning it back on costs nothing and needs no new push; a push that arrives
+  while it is off is still kept.
 - **Display is advisory.** A Bonsai without the handler never answers; that is
   logged once and then left alone, and the marks are unaffected.
 
